@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}History - RadioScribe{% endblock %}
+{% block content %}
+<form id="filters" class="filters">
+  <input type="date" name="date" id="f-date">
+  <select name="talkgroup" id="f-talkgroup">
+    <option value="">All talkgroups</option>
+    {% for tg in talkgroups %}
+      <option value="{{ tg.talkgroup_id }}">{{ tg.talkgroup_name }}</option>
+    {% endfor %}
+  </select>
+  <input type="text" name="keyword" id="f-keyword" placeholder="Search transcript...">
+  <button type="submit">Search</button>
+  <button type="button" id="f-clear">Clear</button>
+</form>
+<div id="results" class="feed"></div>
+<div class="pager">
+  <button type="button" id="p-prev" disabled>&larr; Newer</button>
+  <span id="p-status"></span>
+  <button type="button" id="p-next" disabled>Older &rarr;</button>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>window.RS_MODE = 'history';</script>
+{% endblock %}

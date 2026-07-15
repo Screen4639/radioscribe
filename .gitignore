@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local runtime data -- transcripts, database, and downloaded model weights
+logs/
+data/
+models/
+
+# SDRTrunk recordings should never be committed
+recordings/
+
+.DS_Store
+
+config.yaml
+.claude/

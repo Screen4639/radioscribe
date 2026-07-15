@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>{% block title %}RadioScribe{% endblock %}</title>
+<link rel="manifest" href="/static/manifest.json">
+<link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">RadioScribe</div>
+  <nav>
+    <a href="/" class="{{ 'active' if request.path == '/' else '' }}">Live</a>
+    <a href="/history" class="{{ 'active' if request.path == '/history' else '' }}">History</a>
+  </nav>
+</header>
+<main>
+  {% block content %}{% endblock %}
+</main>
+<footer class="footer">RadioScribe v{{ version }}</footer>
+<script>
+window.RS_SHOW_RADIO_ID = {{ 'true' if show_radio_id else 'false' }};
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/static/sw.js').catch(function () {});
+}
+</script>
+{% block scripts %}{% endblock %}
+<script src="/static/app.js"></script>
+</body>
+</html>

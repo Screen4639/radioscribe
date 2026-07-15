@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Live Feed - RadioScribe{% endblock %}
+{% block content %}
+<div id="feed" class="feed" data-last-id="{{ last_id }}">
+  {% for call in calls %}
+    {% include "_call.html" %}
+  {% else %}
+    <p class="empty">No calls logged yet.</p>
+  {% endfor %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script>window.RS_MODE = 'live';</script>
+{% endblock %}

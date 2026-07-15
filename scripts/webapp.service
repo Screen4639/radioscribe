@@ -1,0 +1,20 @@
+# Template systemd unit for the future Linux deployment. Edit
+# WorkingDirectory and User for your install, then:
+#   sudo cp scripts/webapp.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now webapp
+
+[Unit]
+Description=RadioScribe web dashboard
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/radioscribe
+ExecStart=/usr/bin/python3 webapp.py --config config.yaml
+Restart=always
+RestartSec=5
+User=radioscribe
+
+[Install]
+WantedBy=multi-user.target

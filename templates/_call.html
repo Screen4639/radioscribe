@@ -1,0 +1,10 @@
+{% if call.show_header %}
+<div class="talkgroup-header">{{ call.talkgroup_name }}</div>
+{% endif %}
+<div class="call-row" data-id="{{ call.id }}">
+  <span class="call-time">{{ call.display_time }}</span>
+  <span class="call-transcript">{{ call.transcript }}</span>
+  {% if show_radio_id and call.radio_id %}
+  <span class="call-radio">[{{ call.radio_id }}]</span>
+  {% endif %}
+</div>

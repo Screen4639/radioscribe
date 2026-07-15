@@ -1,0 +1,67 @@
+# RadioScribe configuration template.
+# Copy this file to config.yaml and edit it -- config.yaml itself is
+# gitignored so your local paths/talkgroups/ntfy topic never get committed.
+#
+# Paths may be absolute or relative to this file's directory.
+# Works unchanged on Windows and Linux -- use forward slashes even on Windows.
+
+paths:
+  recordings_dir: "C:/SDRTrunk/recordings"   # folder SDRTrunk writes per-call .mp3 files into
+  logs_dir: "./logs"                          # daily human-readable transcript logs
+  db_path: "./data/radioscribe.db"            # SQLite store shared by the pipeline and dashboard
+  whisper_model_dir: "./models"               # faster-whisper model cache (created on first run)
+
+sdrtrunk:
+  auto_launch: false              # if true, RadioScribe launches SDRTrunk on startup
+  executable: "C:/SDRTrunk/SDRTrunk.exe"
+  arguments: []
+  restart_on_exit: true           # relaunch automatically if the process exits/crashes
+  restart_delay_seconds: 5
+
+whisper:
+  model: "small.en"
+  device: "cpu"
+  compute_type: "int8"
+  beam_size: 5
+  vad_filter: true
+
+logging:
+  active_window_seconds: 60       # gap under which only HH:MM:SS is shown (radio "active")
+  header_silence_minutes: 10      # gap after which a talkgroup header is reprinted
+  show_radio_id: false
+  hallucination_phrases:          # transcripts matching these (case-insensitive) are dropped
+    - "thanks for watching"
+    - "thank you for watching"
+    - "please subscribe"
+    - "bye bye"
+  talkgroups:                     # talkgroup id -> friendly name
+    52730: "County Fire Dispatch"
+    52731: "County Fire Tac 1"
+    # 12345: "Sheriff Ops 1"
+
+notifications:
+  enabled: false
+  ntfy:
+    server: "https://ntfy.sh"     # or your self-hosted ntfy server
+    topic: "radioscribe-alerts"
+  rules:
+    - name: "priority-keywords"
+      enabled: true
+      match: "keyword"
+      keywords:
+        - "structure fire"
+        - "officer down"
+        - "pursuit"
+    - name: "watch-talkgroups"
+      enabled: false
+      match: "talkgroup"
+      talkgroups: [52730]
+    - name: "all-calls"
+      enabled: false
+      match: "all"
+
+dashboard:
+  enabled: true
+  host: "0.0.0.0"
+  port: 8420
+  page_size: 50

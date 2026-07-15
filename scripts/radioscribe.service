@@ -1,0 +1,20 @@
+# Template systemd unit for the future Linux deployment. Edit
+# WorkingDirectory and User for your install, then:
+#   sudo cp scripts/radioscribe.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now radioscribe
+
+[Unit]
+Description=RadioScribe transcription pipeline
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/radioscribe
+ExecStart=/usr/bin/python3 radioscribe.py --config config.yaml
+Restart=always
+RestartSec=5
+User=radioscribe
+
+[Install]
+WantedBy=multi-user.target
