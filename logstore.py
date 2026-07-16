@@ -27,6 +27,26 @@ CREATE INDEX IF NOT EXISTS idx_calls_talkgroup ON calls(talkgroup_id);
 CREATE INDEX IF NOT EXISTS idx_calls_epoch ON calls(epoch);
 """
 
+# Columns added after the initial release. SQLite has no "ADD COLUMN IF NOT
+# EXISTS" -- _migrate() below adds each one inside a try/except, ignoring
+# the "duplicate column" error on a database that already has it.
+_ADDED_COLUMNS = [
+    ("latitude", "REAL"),
+    ("longitude", "REAL"),
+    ("notes", "TEXT"),
+    ("edited", "INTEGER NOT NULL DEFAULT 0"),
+]
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for name, coltype in _ADDED_COLUMNS:
+        try:
+            conn.execute(f"ALTER TABLE calls ADD COLUMN {name} {coltype}")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc):
+                raise
+    conn.commit()
+
 
 def connect(db_path: str) -> sqlite3.Connection:
     path = Path(db_path)
@@ -37,24 +57,52 @@ def connect(db_path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=30000")
     conn.executescript(SCHEMA)
     conn.commit()
+    _migrate(conn)
     return conn
 
 
 def insert_call(conn: sqlite3.Connection, record: dict) -> int | None:
     """Insert a transcribed call. Returns the new row id, or None if audio_file
     was already present (e.g. reprocessed after a restart)."""
+    record = {"latitude": None, "longitude": None, **record}
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO calls
             (ts, epoch, call_date, call_time, system_name, talkgroup_id,
-             talkgroup_name, radio_id, transcript, audio_file)
+             talkgroup_name, radio_id, transcript, audio_file, latitude, longitude)
         VALUES (:ts, :epoch, :call_date, :call_time, :system_name, :talkgroup_id,
-                :talkgroup_name, :radio_id, :transcript, :audio_file)
+                :talkgroup_name, :radio_id, :transcript, :audio_file, :latitude, :longitude)
         """,
         record,
     )
     conn.commit()
     return cur.lastrowid if cur.rowcount else None
+
+
+def update_call(conn: sqlite3.Connection, call_id: int, transcript: str | None = None, notes: str | None = None) -> bool:
+    """Edits a call's transcript and/or notes. `edited` flips to 1 only when
+    the transcript itself changes (a note-only edit doesn't mean the
+    transcription diverged from what whisper actually produced)."""
+    row = conn.execute("SELECT transcript FROM calls WHERE id = ?", (call_id,)).fetchone()
+    if row is None:
+        return False
+
+    sets = []
+    params: dict = {"id": call_id}
+    if notes is not None:
+        sets.append("notes = :notes")
+        params["notes"] = notes
+    if transcript is not None:
+        sets.append("transcript = :transcript")
+        params["transcript"] = transcript
+        if transcript != row["transcript"]:
+            sets.append("edited = 1")
+    if not sets:
+        return True
+
+    conn.execute(f"UPDATE calls SET {', '.join(sets)} WHERE id = :id", params)
+    conn.commit()
+    return True
 
 
 def clear_all_calls(conn: sqlite3.Connection) -> int:
@@ -92,14 +140,11 @@ def get_calls_since(conn: sqlite3.Connection, since_id: int, limit: int = 200) -
     ).fetchall()
 
 
-def search_calls(
-    conn: sqlite3.Connection,
+def _build_where_clause(
     date: str | None = None,
     talkgroup_id: str | None = None,
     keyword: str | None = None,
-    page: int = 1,
-    page_size: int = 50,
-) -> tuple[list, int]:
+) -> tuple[str, list]:
     clauses = []
     params: list = []
     if date:
@@ -114,6 +159,18 @@ def search_calls(
         params.append(f"%{escaped}%")
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where, params
+
+
+def search_calls(
+    conn: sqlite3.Connection,
+    date: str | None = None,
+    talkgroup_id: str | None = None,
+    keyword: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> tuple[list, int]:
+    where, params = _build_where_clause(date, talkgroup_id, keyword)
     total = conn.execute(f"SELECT COUNT(*) FROM calls {where}", params).fetchone()[0]
 
     offset = max(page - 1, 0) * page_size
@@ -122,6 +179,19 @@ def search_calls(
         [*params, page_size, offset],
     ).fetchall()
     return rows, total
+
+
+def search_calls_all(
+    conn: sqlite3.Connection,
+    date: str | None = None,
+    talkgroup_id: str | None = None,
+    keyword: str | None = None,
+) -> list:
+    where, params = _build_where_clause(date, talkgroup_id, keyword)
+    return conn.execute(
+        f"SELECT * FROM calls {where} ORDER BY id ASC",
+        params,
+    ).fetchall()
 
 
 def distinct_talkgroups(conn: sqlite3.Connection) -> list:

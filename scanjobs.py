@@ -9,11 +9,11 @@ mutual-exclusion rule lives in exactly one place.
 
 import logging
 import subprocess
-import sys
 import threading
 from pathlib import Path
 
 import pidlock
+import proclaunch
 
 log = logging.getLogger("radioscribe.webapp.scan")
 
@@ -29,7 +29,10 @@ def _pid_path(db_dir: Path) -> Path:
     return db_dir / "batch.pid"
 
 
-def start_scan(config_path: str, batch_dir: Path, no_stability_check: bool, db_dir: Path, logs_dir: Path) -> tuple[bool, str]:
+def start_scan(
+    config_path: str, batch_dir: Path, no_stability_check: bool, db_dir: Path, logs_dir: Path,
+    show_console: bool = False,
+) -> tuple[bool, str]:
     """Returns (started, message)."""
     global _last_path
 
@@ -40,19 +43,31 @@ def start_scan(config_path: str, batch_dir: Path, no_stability_check: bool, db_d
 
         script = Path(__file__).parent / "radioscribe.py"
         args = [
-            sys.executable, str(script),
+            proclaunch.python_executable(show_console), str(script),
             "--config", config_path,
             "--batch", "--batch-dir", str(batch_dir),
         ]
         if no_stability_check:
             args.append("--no-stability-check")
 
-        logs_dir.mkdir(parents=True, exist_ok=True)
-        log_file = _log_path(logs_dir).open("w", encoding="utf-8")
+        popen_kwargs = {"creationflags": proclaunch.creation_flags(show_console)}
+        log_file = None
+        if not show_console:
+            # A visible console with output silently redirected to a file
+            # instead would defeat the point of showing it -- when debug
+            # mode is on, let output go straight to the console instead
+            # (the dashboard's own output_tail just has nothing new to show
+            # for this job while it's visible).
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            log_file = _log_path(logs_dir).open("w", encoding="utf-8")
+            popen_kwargs["stdout"] = log_file
+            popen_kwargs["stderr"] = subprocess.STDOUT
+
         try:
-            subprocess.Popen(args, stdout=log_file, stderr=subprocess.STDOUT)
+            subprocess.Popen(args, **popen_kwargs)
         except OSError as exc:
-            log_file.close()
+            if log_file:
+                log_file.close()
             log.exception("Failed to start scan subprocess")
             return False, f"Failed to start scan: {exc}"
 

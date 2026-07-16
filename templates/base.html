@@ -8,22 +8,49 @@
 <link rel="manifest" href="/static/manifest.json">
 <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
+{% if auth_enabled %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
 </head>
 <body>
-<header class="topbar">
-  <div class="brand">RadioScribe</div>
-  <nav>
-    <a href="/" class="{{ 'active' if request.path == '/' else '' }}">Live</a>
-    <a href="/history" class="{{ 'active' if request.path == '/history' else '' }}">History</a>
-    <a href="/scan" class="{{ 'active' if request.path == '/scan' else '' }}">Scan</a>
-  </nav>
-</header>
-<main>
-  {% block content %}{% endblock %}
-</main>
-<footer class="footer">RadioScribe v{{ version }}</footer>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">RadioScribe</div>
+    <nav>
+      <a href="/" class="{{ 'active' if request.path == '/' else '' }}">Live</a>
+      <a href="/history" class="{{ 'active' if request.path == '/history' else '' }}">History</a>
+      <a href="/preferences" class="{{ 'active' if request.path == '/preferences' else '' }}">Preferences</a>
+      <a href="/sessions" class="{{ 'active' if request.path == '/sessions' else '' }}">Sessions</a>
+    </nav>
+    <div class="sidebar-footer">
+      {% if auth_enabled and current_username %}
+      <div class="sidebar-user">
+        <span>{{ current_username }} ({{ current_role }})</span>
+        <form method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="link-button">Log out</button>
+        </form>
+      </div>
+      {% endif %}
+      <div class="sidebar-version">
+        <button type="button" id="version-badge" class="version-badge">v{{ version }}</button>
+        <div class="version-popover" id="version-popover" hidden>
+          <div id="version-popover-content">Click to check for updates.</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+  <div class="main-area">
+    <main>
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
 <script>
 window.RS_SHOW_RADIO_ID = {{ 'true' if show_radio_id else 'false' }};
+window.RS_ACTIVE_WINDOW_SECONDS = {{ active_window_seconds }};
+window.RS_HEADER_SILENCE_MINUTES = {{ header_silence_minutes }};
+window.RS_VERSION = {{ version | tojson }};
+window.RS_MAP_ENABLED = {{ 'true' if map_enabled else 'false' }};
+window.RS_EDITING_ENABLED = {{ 'true' if editing_enabled else 'false' }};
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/static/sw.js').catch(function () {});
 }

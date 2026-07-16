@@ -141,20 +141,24 @@ Starting either one while the other is running fails fast with a clear
 error, whether the conflicting process was started from the CLI, a script,
 or the dashboard's Scan page below.
 
-## Scan page (dashboard folder browser)
+## Preferences page
 
-Open `/scan` in the web dashboard to browse folders on the machine running
-`webapp.py` and, without touching the CLI:
+Open `/preferences` in the web dashboard to edit `config.yaml` from the
+browser (a targeted, comment-preserving edit via `ruamel.yaml` -- not a
+full file rewrite) instead of touching the CLI. Covers paths, capture-tool
+settings, Whisper model/device, logging (including a talkgroup-ID-to-name
+list, with a button to pull matching names straight out of SDRTrunk's own
+playlist/alias file), notifications, dashboard settings, feature toggles
+(see below), accounts (see [Multi-user login](#multi-user-login--remote-access)),
+and:
 
-- **Scan this folder** -- runs batch mode against the folder you're
-  browsing (spawned as a `radioscribe.py --batch` subprocess, so the
-  dashboard itself never needs the transcription dependencies). Disabled
-  while the live watcher is running, per the mutual-exclusion rule above.
-- **Set as live folder** -- updates `config.yaml`'s `recordings_dir` to the
-  folder you're browsing (a targeted edit that leaves the rest of the file,
-  including comments, untouched). Takes effect the next time you restart
-  `radioscribe.py` -- there's no live hot-reload of the running watcher.
-- A **Cancel** button appears while a scan is running.
+- **Scan historical audio** -- browse folders on the machine running
+  `webapp.py`, then **Scan this folder** to run batch mode against it
+  (spawned as a `radioscribe.py --batch` subprocess, so the dashboard
+  itself never needs the transcription dependencies) or **Use as
+  recordings/logs folder** to point the live watcher's config at it.
+  Disabled while the live watcher is running, per the mutual-exclusion
+  rule above.
 - **Restart live watcher** -- stops the current live watcher and its
   capture tool, then relaunches both. Uses a full process-tree kill (not
   just the watcher itself) so a capture tool launched via a wrapper script
@@ -166,17 +170,85 @@ Open `/scan` in the web dashboard to browse folders on the machine running
   triggered yourself by closing it -- RadioScribe can't tell the difference.
   This is the only way to close SDRTrunk and have it actually stay closed
   without killing radioscribe.py from Task Manager.
+- **Shut down system** -- offers "Stop everything" (dashboard, live watcher,
+  and capture tool) or "Close dashboard, keep recording" (leaves the live
+  watcher and capture tool running unattended with no web UI; if you later
+  close the capture tool yourself while in that state, the live watcher
+  stops itself instead of relaunching it forever with no dashboard left to
+  stop it from).
 
 Scan status survives a `webapp.py` restart (it's derived from a PID file on
 disk, not in-memory state), so an in-progress scan isn't lost if the
 dashboard crashes or gets redeployed mid-scan.
 
 **Network exposure note:** like the rest of the dashboard, this is reachable
-by anything on your LAN if `dashboard.host` is `0.0.0.0` (the default). The
-Scan page adds filesystem browsing and a subprocess-launch trigger on top of
-the existing read-only views -- fine on a trusted home network, but worth
-knowing before exposing this dashboard beyond it (see also
-[Remote access](#roadmap) in the roadmap, still unbuilt).
+by anything on your LAN if `dashboard.host` is `0.0.0.0` (the default) --
+fine on a trusted home network. See
+[Multi-user login & remote access](#multi-user-login--remote-access) below
+if you want this locked down or reachable beyond your LAN.
+
+## Sessions
+
+Open `/sessions` to switch between separate scanner setups without mixing
+call history -- each session is a named profile with its own database,
+recordings folder, and logs folder. A single-session install (the default)
+never sees a picker; it's purely opt-in for when you actually want more than
+one. Switching sessions requires the live watcher to be stopped first (same
+mutual-exclusion rule as everywhere else), and rewrites `config.yaml`'s
+`paths.*` to the chosen session -- there's no per-session database, just one
+active set of paths at a time.
+
+## Multi-user login & remote access
+
+Off by default (`auth.enabled: false` in `config.yaml`) -- a LAN-only
+single-user setup gets zero login friction. Turn it on from Preferences
+(after creating at least one account there first, so you can't lock
+yourself out) to require login on every page/route. Two roles:
+
+- **viewer** -- can look at Live/History, nothing else.
+- **editor** -- full access, including Preferences, editing transcripts/notes,
+  session switching, and shutdown.
+
+Passwords are hashed (`werkzeug.security`), sessions use a signed cookie
+with `HttpOnly`/`SameSite=Lax` always set and `Secure` set automatically
+when the request arrived over HTTPS (direct or via a reverse proxy setting
+`X-Forwarded-Proto`), every mutating request needs a CSRF token, and failed
+logins are rate-limited per IP.
+
+**This app's own server (Werkzeug) is not meant to be directly exposed to
+the internet**, login system or not. If you want to reach this dashboard
+from outside your LAN, put one of these in front of it instead of forwarding
+a port straight to it:
+
+- **Tailscale or Cloudflare Tunnel** -- zero-config, no open inbound port on
+  your router at all. Simplest option for personal/family use.
+- **A reverse proxy with TLS** (e.g. [Caddy](https://caddyserver.com/), which
+  provisions Let's Encrypt certs automatically from a one-line config) if you
+  specifically want a public URL.
+
+You can also create the first account from the command line, before ever
+turning `auth.enabled` on: `python webapp.py --create-user yourname --role editor`.
+
+## Map (dormant)
+
+`features.map_enabled` shows a "location" link (opens OpenStreetMap) on any
+call that has latitude/longitude set -- but nothing populates those columns
+today. Checked this project's own real SDRTrunk logs directly (1,200 files)
+and found no GPS/location data anywhere in them; this ships as scaffolding
+(`location.py`'s `LocationPlugin` extension point, defaulting to a no-op)
+for whenever a real source -- a GPS-equipped radio's location bursts, a USB
+GPS puck on the machine running RadioScribe, etc. -- is wired up for your
+setup.
+
+## Editable transcripts & notes
+
+`features.editing_enabled` (off by default) lets an editor account correct
+a call's transcript and attach a free-form note, from the History page only
+(not Live, since Live's feed re-renders on every poll and would wipe an
+in-progress edit). Edits update the database/dashboard/PDF export; the
+original daily `.txt` logs are left untouched as a record of what was
+actually transcribed at the time. An "edited" badge marks any transcript
+that's been changed from Whisper's original output.
 
 ## Running 24/7 (auto-start + crash recovery)
 
@@ -221,11 +293,17 @@ visible even when running headlessly with no attached console.
   rules as the plain-text logs (a bare `HH:MM:SS` while the radio has been
   active in the last `logging.active_window_seconds`, otherwise a full
   date/time; a header reprints on talkgroup change or after
-  `logging.header_silence_minutes` of silence).
+  `logging.header_silence_minutes` of silence). A sort toggle (newest-first
+  or newest-last, persisted in the browser) and a "Clear view" button
+  (display-only -- doesn't touch the database) are both available.
 - **History** (`/history`) -- filter by date, talkgroup, or keyword, with
-  pagination. A "Clear all call history" button permanently deletes every
-  logged call (database + daily text logs) after a confirmation prompt --
-  diagnostics/supervisor logs are never touched by it.
+  pagination, and an "Export as PDF" button that applies the same filters.
+  A "Clear all call history" button permanently deletes every logged call
+  (database + daily text logs) after a confirmation prompt -- diagnostics/
+  supervisor logs are never touched by it.
+- A version badge in the sidebar checks this project's GitHub repo for
+  updates on click (fails quietly if offline -- this app doesn't require
+  internet access to run).
 - Responsive layout with a dark/light theme based on system preference, and a
   PWA manifest/service worker so it can be "Added to Home Screen" on a phone
   as an app shortcut. (Only the static shell is cached for install purposes --
@@ -268,11 +346,14 @@ name -- see [config.example.yaml](config.example.yaml).
 Implemented so far: transcription pipeline (hardened against per-file
 transcription/DB/disk errors, an unreachable recordings folder at boot, and
 crashes -- see [Running 24/7](#running-247-auto-start--crash-recovery)),
-daily text logs, SQLite-backed web dashboard (live feed + history), ntfy
-notifications, optional capture-tool auto-launch with restart-on-exit,
-Windows auto-start with crash-restart, a capture-tool plugin architecture
-(see [Capture plugins](#capture-plugins)), and batch mode (see
-[Batch mode](#batch-mode)).
+daily text logs, SQLite-backed web dashboard (live feed + history + PDF
+export), ntfy notifications, optional capture-tool auto-launch with
+restart-on-exit, Windows auto-start with crash-restart, a capture-tool
+plugin architecture (see [Capture plugins](#capture-plugins)), batch mode
+(see [Batch mode](#batch-mode)), named session profiles (see
+[Sessions](#sessions)), optional multi-user login (see
+[Multi-user login & remote access](#multi-user-login--remote-access)), and
+editable transcripts/notes.
 
 Not yet built (tracked here so scope is clear):
 
@@ -281,13 +362,13 @@ Not yet built (tracked here so scope is clear):
 - **Capture-tool watchdog** -- the current auto-launch relaunches the capture
   tool when its process *exits*, but doesn't yet detect a hung-but-still-running
   process (e.g. SDRTrunk stalled on a dead control channel).
-- **Remote access** -- reachable from outside the home network via
-  self-hosted WireGuard, and via the device's own WiFi hotspot when mobile.
+- **A real GPS data source** -- the `location.py` extension point and
+  `features.map_enabled` display exist (see [Map (dormant)](#map-dormant)),
+  but nothing produces coordinates yet; this project's own SDRTrunk logs
+  don't carry any today.
 - **Rdio Scanner integration** -- wire up SDRTrunk's streaming-to-Rdio-Scanner
   feature alongside this transcription pipeline so audio playback and text
   are both available from a phone.
-- **GPS tagging** -- tag each logged call with location from a USB GPS puck,
-  for mobile/vehicle deployments.
 - **Multi-talkgroup / multi-site support** -- switching between multiple
   SDRTrunk site configs, likely via config-swap-and-restart since SDRTrunk has
   no live control API.

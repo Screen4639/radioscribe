@@ -35,6 +35,9 @@ logging:
     - "thank you for watching"
     - "please subscribe"
     - "bye bye"
+  sdrtrunk_playlist_path: ""       # optional: path to SDRTrunk's playlist/alias XML (e.g. "C:/Users/you/SDRTrunk/playlist/default.xml"),
+                                    # used only by the Preferences page's "Find matching talkgroup names" button --
+                                    # unrelated to which capture.plugin is active for live transcription
   talkgroups:                     # talkgroup id -> friendly name
     52730: "County Fire Dispatch"
     52731: "County Fire Tac 1"
@@ -66,3 +69,25 @@ dashboard:
   host: "0.0.0.0"
   port: 8420
   page_size: 50
+
+debug:
+  show_console: false   # if true, RadioScribe/Restart/Scan actions launch with a
+                         # visible console window instead of running hidden -- for
+                         # troubleshooting. Also toggleable from the dashboard's
+                         # Preferences page.
+
+auth:
+  enabled: false   # if true, every dashboard page/route requires logging in (accounts
+                    # managed from Preferences once this is on). Leave false for a
+                    # LAN-only single-user setup. IMPORTANT if you plan to expose this
+                    # dashboard beyond your LAN: put a reverse proxy with TLS (e.g. Caddy)
+                    # or a zero-config tunnel (Tailscale, Cloudflare Tunnel) in front of it --
+                    # this app's own server is not meant to be directly internet-facing.
+
+features:
+  map_enabled: false      # show a location link on calls that have latitude/longitude set --
+                           # dormant by default: nothing populates those columns unless a
+                           # LocationPlugin (see location.py) is wired in for your setup.
+  editing_enabled: false  # let editor accounts correct a call's transcript and add notes,
+                           # from the History page. Edits only affect the database/dashboard,
+                           # not the original daily .txt logs.

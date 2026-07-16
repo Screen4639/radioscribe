@@ -1,0 +1,246 @@
+{% extends "base.html" %}
+{% block title %}Preferences - RadioScribe{% endblock %}
+{% block content %}
+
+<div class="prefs-save-bar">
+  <button type="button" id="prefs-save">Save Preferences</button>
+  <span class="prefs-save-status" id="prefs-save-status"></span>
+</div>
+
+<section class="prefs-section">
+  <h2>Paths</h2>
+  <div class="prefs-grid">
+    <label for="p-recordings-dir">Recordings folder</label>
+    <input type="text" id="p-recordings-dir" value="{{ cfg.paths.recordings_dir }}">
+    <label for="p-logs-dir">Text log folder</label>
+    <input type="text" id="p-logs-dir" value="{{ cfg.paths.logs_dir }}">
+  </div>
+  <p class="prefs-hint">Use the folder browser below to fill either field by navigating instead of typing a path.</p>
+</section>
+
+<section class="prefs-section">
+  <h2>Capture tool</h2>
+  <div class="prefs-grid">
+    <label for="p-plugin">Plugin</label>
+    <select id="p-plugin">
+      <option value="sdrtrunk" {{ 'selected' if cfg.capture.plugin == 'sdrtrunk' }}>sdrtrunk</option>
+      <option value="dsd-fme" {{ 'selected' if cfg.capture.plugin == 'dsd-fme' }}>dsd-fme (not yet implemented)</option>
+    </select>
+    <label for="p-auto-launch">Auto-launch capture tool</label>
+    <input type="checkbox" id="p-auto-launch" {{ 'checked' if cfg.capture.auto_launch }}>
+    <label for="p-executable">Executable path</label>
+    <input type="text" id="p-executable" value="{{ cfg.capture.executable }}">
+    <label for="p-arguments">Arguments (one per line)</label>
+    <textarea id="p-arguments" rows="2">{{ cfg.capture.arguments|join('\n') }}</textarea>
+    <label for="p-restart-on-exit">Restart capture tool on exit</label>
+    <input type="checkbox" id="p-restart-on-exit" {{ 'checked' if cfg.capture.restart_on_exit }}>
+    <label for="p-restart-delay">Restart delay (seconds)</label>
+    <input type="number" id="p-restart-delay" value="{{ cfg.capture.restart_delay_seconds }}" min="0">
+  </div>
+</section>
+
+<section class="prefs-section">
+  <h2>Whisper</h2>
+  <div class="prefs-grid">
+    <label for="p-model">Model</label>
+    <div>
+      <select id="p-model">
+        <option value="tiny.en" {{ 'selected' if cfg.whisper.model == 'tiny.en' }}>tiny.en</option>
+        <option value="base.en" {{ 'selected' if cfg.whisper.model == 'base.en' }}>base.en</option>
+        <option value="small.en" {{ 'selected' if cfg.whisper.model == 'small.en' }}>small.en</option>
+        <option value="medium.en" {{ 'selected' if cfg.whisper.model == 'medium.en' }}>medium.en</option>
+        <option value="large-v3" {{ 'selected' if cfg.whisper.model == 'large-v3' }}>large-v3</option>
+        <option value="large-v3-turbo" {{ 'selected' if cfg.whisper.model == 'large-v3-turbo' }}>large-v3-turbo (faster, nearly as accurate)</option>
+        <option value="__custom__" {{ 'selected' if cfg.whisper.model not in ['tiny.en', 'base.en', 'small.en', 'medium.en', 'large-v3', 'large-v3-turbo'] }}>Custom / local path...</option>
+      </select>
+      <input type="text" id="p-model-custom" placeholder="Custom model name or local path"
+             value="{{ cfg.whisper.model if cfg.whisper.model not in ['tiny.en', 'base.en', 'small.en', 'medium.en', 'large-v3', 'large-v3-turbo'] else '' }}"
+             style="display:{{ 'block' if cfg.whisper.model not in ['tiny.en', 'base.en', 'small.en', 'medium.en', 'large-v3', 'large-v3-turbo'] else 'none' }}; margin-top:0.4rem;">
+    </div>
+    <label for="p-device">Device</label>
+    <select id="p-device">
+      <option value="cpu" {{ 'selected' if cfg.whisper.device == 'cpu' }}>cpu</option>
+      <option value="cuda" {{ 'selected' if cfg.whisper.device == 'cuda' }}>cuda</option>
+    </select>
+    <label for="p-compute-type">Compute type</label>
+    <input type="text" id="p-compute-type" value="{{ cfg.whisper.compute_type }}">
+    <label for="p-beam-size">Beam size</label>
+    <input type="number" id="p-beam-size" value="{{ cfg.whisper.beam_size }}" min="1">
+    <label for="p-vad-filter">VAD filter</label>
+    <input type="checkbox" id="p-vad-filter" {{ 'checked' if cfg.whisper.vad_filter }}>
+  </div>
+</section>
+
+<section class="prefs-section">
+  <h2>Logging</h2>
+  <div class="prefs-grid">
+    <label for="p-active-window">Active window (seconds)</label>
+    <input type="number" id="p-active-window" value="{{ cfg.logging.active_window_seconds }}" min="0">
+    <label for="p-header-silence">Header silence (minutes)</label>
+    <input type="number" id="p-header-silence" value="{{ cfg.logging.header_silence_minutes }}" min="0">
+    <label for="p-show-radio-id">Show radio IDs</label>
+    <input type="checkbox" id="p-show-radio-id" {{ 'checked' if cfg.logging.show_radio_id }}>
+    <label for="p-hallucination-phrases">Hallucination phrases (one per line)</label>
+    <textarea id="p-hallucination-phrases" rows="4">{{ cfg.logging.hallucination_phrases|join('\n') }}</textarea>
+  </div>
+
+  <h3>Talkgroups</h3>
+  <div class="dynamic-list" id="talkgroup-list"></div>
+  <button type="button" id="talkgroup-add" class="secondary">Add talkgroup</button>
+
+  <div class="sdrtrunk-import">
+    <p class="prefs-hint">Pull talkgroup names from SDRTrunk's local playlist/alias file (the names it shows you were likely sourced from RadioReference when you set SDRTrunk up) -- for any talkgroup ID already above or already heard in your call history.</p>
+    <div class="prefs-grid">
+      <label for="p-sdrtrunk-playlist">SDRTrunk playlist file</label>
+      <input type="text" id="p-sdrtrunk-playlist" value="{{ cfg.logging.sdrtrunk_playlist_path or '' }}" placeholder="C:/Users/you/SDRTrunk/playlist/default.xml">
+    </div>
+    <div class="scan-actions">
+      <button type="button" id="sdrtrunk-import-find" class="secondary">Find matching talkgroup names</button>
+    </div>
+    <div class="scan-status" id="sdrtrunk-import-status"></div>
+    <div class="dynamic-list" id="sdrtrunk-import-results"></div>
+    <div class="scan-actions" id="sdrtrunk-import-actions" style="display:none;">
+      <button type="button" id="sdrtrunk-import-apply">Apply selected to list above</button>
+    </div>
+  </div>
+</section>
+
+<section class="prefs-section">
+  <h2>Notifications</h2>
+  <div class="prefs-grid">
+    <label for="p-notif-enabled">Enabled</label>
+    <input type="checkbox" id="p-notif-enabled" {{ 'checked' if cfg.notifications.enabled }}>
+    <label for="p-ntfy-server">ntfy server</label>
+    <input type="text" id="p-ntfy-server" value="{{ cfg.notifications.ntfy.server }}">
+    <label for="p-ntfy-topic">ntfy topic</label>
+    <input type="text" id="p-ntfy-topic" value="{{ cfg.notifications.ntfy.topic }}">
+  </div>
+
+  <h3>Rules</h3>
+  <div class="dynamic-list" id="rule-list"></div>
+  <button type="button" id="rule-add" class="secondary">Add rule</button>
+</section>
+
+<section class="prefs-section">
+  <h2>Features</h2>
+  <div class="prefs-grid">
+    <label for="p-map-enabled">Show call locations on a map</label>
+    <input type="checkbox" id="p-map-enabled" {{ 'checked' if cfg.features.map_enabled }}>
+    <label for="p-editing-enabled">Allow editing transcripts &amp; notes</label>
+    <input type="checkbox" id="p-editing-enabled" {{ 'checked' if cfg.features.editing_enabled }}>
+  </div>
+  <p class="prefs-hint">
+    Map: dormant until a location data source is wired up for your setup -- nothing shows unless a
+    call actually has coordinates. Editing: from the History page, editor accounts (or anyone, if
+    login is off) can correct a transcript or add a note; edits update the dashboard/database only,
+    not the original daily text logs.
+  </p>
+</section>
+
+<section class="prefs-section">
+  <h2>Dashboard</h2>
+  <div class="prefs-grid">
+    <label for="p-host">Host</label>
+    <input type="text" id="p-host" value="{{ cfg.dashboard.host }}">
+    <label for="p-port">Port</label>
+    <input type="number" id="p-port" value="{{ cfg.dashboard.port }}" min="1" max="65535">
+    <label for="p-page-size">History page size</label>
+    <input type="number" id="p-page-size" value="{{ cfg.dashboard.page_size }}" min="1">
+  </div>
+  <p class="prefs-hint">Host/port changes take effect on the next webapp.py restart.</p>
+</section>
+
+<section class="prefs-section">
+  <h2>System</h2>
+  <div class="prefs-grid">
+    <label for="p-show-console">Show console windows (debug)</label>
+    <input type="checkbox" id="p-show-console" {{ 'checked' if cfg.debug.show_console }}>
+    <label for="p-autostart">Start automatically on boot</label>
+    <input type="checkbox" id="p-autostart" {{ 'checked' if autostart_registered }}>
+  </div>
+  <p class="prefs-hint" id="autostart-status"></p>
+
+  <div class="scan-actions">
+    <button type="button" id="stop-live" class="danger">Stop live watcher</button>
+    <button type="button" id="restart-live" class="danger">Restart live watcher</button>
+  </div>
+</section>
+
+<section class="prefs-section">
+  <h2>Accounts &amp; remote access</h2>
+  <div class="prefs-grid">
+    <label for="p-auth-enabled">Require login</label>
+    <input type="checkbox" id="p-auth-enabled" {{ 'checked' if cfg.auth.enabled }}>
+  </div>
+  <p class="prefs-hint">
+    Create at least one editor account below before turning this on. If you plan to access this
+    dashboard beyond your own network, put a reverse proxy with TLS (e.g. Caddy) or a zero-config
+    tunnel (Tailscale, Cloudflare Tunnel) in front of it -- this app's own server isn't meant to be
+    directly internet-facing.
+  </p>
+
+  <h3>Existing accounts</h3>
+  <div class="dynamic-list" id="account-list">
+    {% for account in accounts %}
+    <div class="dynamic-row" data-username="{{ account.username }}">
+      <span>{{ account.username }} ({{ account.role }})</span>
+      <button type="button" class="row-remove account-delete">Remove</button>
+    </div>
+    {% endfor %}
+  </div>
+
+  <h3>Create account</h3>
+  <div class="prefs-grid">
+    <label for="p-new-username">Username</label>
+    <input type="text" id="p-new-username">
+    <label for="p-new-password">Password</label>
+    <input type="password" id="p-new-password" placeholder="At least 8 characters">
+    <label for="p-new-role">Role</label>
+    <select id="p-new-role">
+      <option value="viewer">Viewer (can look, can't change anything)</option>
+      <option value="editor">Editor (full access)</option>
+    </select>
+  </div>
+  <div class="scan-actions">
+    <button type="button" id="account-create" class="secondary">Create account</button>
+  </div>
+  <p class="prefs-hint" id="account-status"></p>
+</section>
+
+<section class="prefs-section">
+  <h2>Scan historical audio</h2>
+  <div class="scan-warning">Only one of the live watcher or a scan can run at a time -- they'd otherwise compete for the same CPU. Stop the live watcher before scanning.</div>
+
+  <div class="breadcrumb" id="breadcrumb"></div>
+  <div class="folder-list" id="folder-list"></div>
+
+  <div class="scan-actions">
+    <button type="button" id="use-as-recordings" disabled>Use as recordings folder</button>
+    <button type="button" id="use-as-logs" disabled>Use as logs folder</button>
+    <button type="button" id="scan-start" disabled>Scan this folder now</button>
+    <button type="button" id="scan-cancel" style="display:none;">Cancel scan</button>
+  </div>
+  <label class="scan-checkbox">
+    <input type="checkbox" id="scan-no-stability">
+    Skip file-stability check (only safe for a genuinely static archive)
+  </label>
+
+  <div class="scan-status" id="scan-status"></div>
+  <pre class="scan-output" id="scan-output"></pre>
+</section>
+
+<div class="danger-zone" id="shutdown-zone">
+  <button type="button" id="shutdown-system" class="danger">Shut down system</button>
+  <span class="danger-note">Choose whether to stop everything, or just close the dashboard and keep recording.</span>
+</div>
+<div class="danger-zone" id="shutdown-choices" style="display:none;">
+  <button type="button" id="shutdown-stop-all" class="danger">Stop everything</button>
+  <button type="button" id="shutdown-keep-recording" class="danger">Close dashboard, keep recording</button>
+  <button type="button" id="shutdown-cancel" class="secondary">Cancel</button>
+</div>
+
+{% endblock %}
+{% block scripts %}
+<script id="prefs-initial-data" type="application/json">{{ {"talkgroups": cfg.logging.talkgroups, "notification_rules": cfg.notifications.rules} | tojson }}</script>
+<script>window.RS_MODE = 'preferences';</script>
+{% endblock %}

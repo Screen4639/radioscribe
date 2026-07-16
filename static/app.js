@@ -1,7 +1,26 @@
 (function () {
   "use strict";
 
-  function renderCall(container, call) {
+  // Auto-attaches the CSRF token (rendered into a <meta> tag by base.html
+  // only when auth.enabled) to every mutating fetch() call in this file,
+  // present or future, without touching each call site individually. A
+  // no-op with auth off, since the meta tag won't exist.
+  var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+  if (csrfMeta) {
+    var csrfToken = csrfMeta.content;
+    var nativeFetch = window.fetch;
+    window.fetch = function (url, options) {
+      options = options || {};
+      var method = (options.method || "GET").toUpperCase();
+      if (method !== "GET") {
+        options.headers = options.headers || {};
+        options.headers["X-CSRF-Token"] = csrfToken;
+      }
+      return nativeFetch.call(window, url, options);
+    };
+  }
+
+  function renderCall(container, call, editable) {
     if (call.show_header) {
       var header = document.createElement("div");
       header.className = "talkgroup-header";
@@ -23,6 +42,14 @@
     row.appendChild(time);
     row.appendChild(text);
 
+    if (call.edited) {
+      var editedBadge = document.createElement("span");
+      editedBadge.className = "call-edited-badge";
+      editedBadge.title = "Transcript edited";
+      editedBadge.textContent = "edited";
+      row.appendChild(editedBadge);
+    }
+
     if (window.RS_SHOW_RADIO_ID && call.radio_id) {
       var radio = document.createElement("span");
       radio.className = "call-radio";
@@ -30,34 +57,213 @@
       row.appendChild(radio);
     }
 
+    if (window.RS_MAP_ENABLED && call.latitude != null && call.longitude != null) {
+      var locationLink = document.createElement("a");
+      locationLink.className = "call-location";
+      locationLink.href = "https://www.openstreetmap.org/?mlat=" + call.latitude + "&mlon=" + call.longitude;
+      locationLink.target = "_blank";
+      locationLink.rel = "noopener";
+      locationLink.textContent = "location";
+      row.appendChild(locationLink);
+    }
+
+    if (editable) {
+      var editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "call-edit-btn";
+      editBtn.textContent = "Edit";
+      row.appendChild(editBtn);
+    }
+
     container.appendChild(row);
+
+    var notesEl = null;
+    if (call.notes) {
+      notesEl = document.createElement("div");
+      notesEl.className = "call-notes";
+      notesEl.textContent = call.notes;
+      container.appendChild(notesEl);
+    }
+
+    if (editable) {
+      row.querySelector(".call-edit-btn").addEventListener("click", function () {
+        openCallEditor(container, row, notesEl, call);
+      });
+    }
+  }
+
+  function openCallEditor(container, row, notesEl, call) {
+    var form = document.createElement("div");
+    form.className = "call-edit-form";
+    form.innerHTML =
+      '<textarea class="call-edit-transcript" rows="2"></textarea>' +
+      '<textarea class="call-edit-notes" rows="2" placeholder="Notes (optional)"></textarea>' +
+      '<div class="call-edit-actions">' +
+      '<button type="button" class="call-edit-save">Save</button>' +
+      '<button type="button" class="call-edit-cancel secondary">Cancel</button>' +
+      '</div>';
+    form.querySelector(".call-edit-transcript").value = call.transcript;
+    form.querySelector(".call-edit-notes").value = call.notes || "";
+
+    row.style.display = "none";
+    if (notesEl) notesEl.style.display = "none";
+    container.insertBefore(form, row);
+
+    form.querySelector(".call-edit-cancel").addEventListener("click", function () {
+      form.remove();
+      row.style.display = "";
+      if (notesEl) notesEl.style.display = "";
+    });
+
+    form.querySelector(".call-edit-save").addEventListener("click", function () {
+      var newTranscript = form.querySelector(".call-edit-transcript").value;
+      var newNotes = form.querySelector(".call-edit-notes").value;
+      fetch("/api/calls/" + call.id + "/edit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcript: newTranscript, notes: newNotes })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.error) {
+            alert(data.error);
+            return;
+          }
+          call.transcript = newTranscript;
+          call.notes = newNotes;
+          call.edited = data.edited;
+
+          row.querySelector(".call-transcript").textContent = newTranscript;
+          var existingBadge = row.querySelector(".call-edited-badge");
+          if (call.edited && !existingBadge) {
+            var badge = document.createElement("span");
+            badge.className = "call-edited-badge";
+            badge.title = "Transcript edited";
+            badge.textContent = "edited";
+            row.querySelector(".call-transcript").insertAdjacentElement("afterend", badge);
+          }
+
+          if (notesEl) notesEl.remove();
+          notesEl = null;
+          if (newNotes) {
+            notesEl = document.createElement("div");
+            notesEl.className = "call-notes";
+            notesEl.textContent = newNotes;
+            container.insertBefore(notesEl, form);
+          }
+
+          form.remove();
+          row.style.display = "";
+        })
+        .catch(function () { alert("Save failed."); });
+    });
+  }
+
+  var SORT_ORDER_KEY = "radioscribe.sortOrder";
+
+  // Ports logstore.compute_display's gap logic to the client so headers and
+  // collapsed times are correct no matter which direction the feed is
+  // displayed in -- "adjacent" means adjacent in display order, not
+  // necessarily forward-chronological order, so gap uses an absolute
+  // difference rather than assuming epoch is increasing.
+  function computeDisplayClientSide(rows, activeWindowSeconds, headerSilenceMinutes) {
+    var out = [];
+    var lastEpoch = null;
+    var lastTg = null;
+    rows.forEach(function (row) {
+      var gap = lastEpoch !== null ? Math.abs(row.epoch - lastEpoch) : null;
+      var copy = {};
+      for (var k in row) copy[k] = row[k];
+      copy.display_time = (gap !== null && gap <= activeWindowSeconds)
+        ? row.call_time
+        : (row.call_date + " " + row.call_time);
+      copy.show_header = (gap === null) || (gap > headerSilenceMinutes * 60) || (row.talkgroup_id !== lastTg);
+      out.push(copy);
+      lastEpoch = row.epoch;
+      lastTg = row.talkgroup_id;
+    });
+    return out;
   }
 
   function initLive() {
     var feed = document.getElementById("feed");
+    var toggleBtn = document.getElementById("sort-toggle");
+    var clearViewBtn = document.getElementById("clear-live-view");
     var lastId = parseInt(feed.dataset.lastId, 10) || 0;
+    var activeWindowSeconds = window.RS_ACTIVE_WINDOW_SECONDS || 60;
+    var headerSilenceMinutes = window.RS_HEADER_SILENCE_MINUTES || 10;
+
+    var allCalls = [];
+    try {
+      allCalls = JSON.parse(document.getElementById("live-initial-data").textContent) || [];
+    } catch (e) {}
+
+    var sortOrder = localStorage.getItem(SORT_ORDER_KEY) === "newest-top" ? "newest-top" : "newest-bottom";
+
+    function updateToggleLabel() {
+      toggleBtn.textContent = sortOrder === "newest-top" ? "Sort: Newest first" : "Sort: Newest last";
+    }
 
     function isNearBottom() {
       return window.innerHeight + window.scrollY >= document.body.scrollHeight - 80;
     }
 
+    function isNearTop() {
+      return window.scrollY <= 80;
+    }
+
+    function renderAll() {
+      var ordered = allCalls.slice().sort(function (a, b) { return a.id - b.id; });
+      if (sortOrder === "newest-top") ordered.reverse();
+
+      var display = computeDisplayClientSide(ordered, activeWindowSeconds, headerSilenceMinutes);
+      feed.innerHTML = "";
+      if (!display.length) {
+        var empty = document.createElement("p");
+        empty.className = "empty";
+        empty.textContent = "No calls logged yet.";
+        feed.appendChild(empty);
+        return;
+      }
+      display.forEach(function (call) { renderCall(feed, call); });
+    }
+
+    toggleBtn.addEventListener("click", function () {
+      sortOrder = sortOrder === "newest-top" ? "newest-bottom" : "newest-top";
+      localStorage.setItem(SORT_ORDER_KEY, sortOrder);
+      updateToggleLabel();
+      renderAll();
+      window.scrollTo(0, sortOrder === "newest-top" ? 0 : document.body.scrollHeight);
+    });
+
+    clearViewBtn.addEventListener("click", function () {
+      // Display-only -- doesn't touch the database. lastId is already the
+      // newest call we've seen, so future polls naturally only bring in
+      // calls logged after this point.
+      allCalls = [];
+      renderAll();
+    });
+
     function poll() {
-      var stickToBottom = isNearBottom();
+      var stickToBottom = sortOrder === "newest-bottom" && isNearBottom();
+      var stickToTop = sortOrder === "newest-top" && isNearTop();
       fetch("/api/live?since_id=" + lastId)
         .then(function (r) { return r.json(); })
         .then(function (data) {
           if (data.calls.length) {
-            var empty = feed.querySelector(".empty");
-            if (empty) empty.remove();
-            data.calls.forEach(function (call) { renderCall(feed, call); });
+            allCalls = allCalls.concat(data.calls);
             lastId = data.last_id;
+            renderAll();
             if (stickToBottom) window.scrollTo(0, document.body.scrollHeight);
+            if (stickToTop) window.scrollTo(0, 0);
           }
         })
         .catch(function () {})
         .finally(function () { setTimeout(poll, 3000); });
     }
 
+    updateToggleLabel();
+    renderAll();
     setTimeout(poll, 3000);
   }
 
@@ -69,16 +275,21 @@
     var status = document.getElementById("p-status");
     var clearBtn = document.getElementById("f-clear");
     var clearHistoryBtn = document.getElementById("clear-all-history");
+    var exportBtn = document.getElementById("f-export-pdf");
     var page = 1;
     var pageSize = 50;
 
-    function load() {
-      var params = new URLSearchParams({
+    function filterParams() {
+      return {
         date: document.getElementById("f-date").value,
         talkgroup: document.getElementById("f-talkgroup").value,
-        keyword: document.getElementById("f-keyword").value,
-        page: page
-      });
+        keyword: document.getElementById("f-keyword").value
+      };
+    }
+
+    function load() {
+      var params = new URLSearchParams(filterParams());
+      params.set("page", page);
       fetch("/api/history?" + params.toString())
         .then(function (r) { return r.json(); })
         .then(function (data) {
@@ -90,7 +301,7 @@
             empty.textContent = "No matching calls.";
             results.appendChild(empty);
           } else {
-            data.calls.forEach(function (call) { renderCall(results, call); });
+            data.calls.forEach(function (call) { renderCall(results, call, window.RS_EDITING_ENABLED); });
           }
           var totalPages = Math.max(Math.ceil(data.total / pageSize), 1);
           status.textContent = "Page " + page + " of " + totalPages + " (" + data.total + " calls)";
@@ -131,15 +342,33 @@
         })
         .catch(function () {});
     });
+    exportBtn.addEventListener("click", function () {
+      var params = new URLSearchParams(filterParams());
+      window.location.href = "/api/history/export.pdf?" + params.toString();
+    });
 
     load();
   }
 
-  function initScan() {
+  function initPreferences() {
+    var initialData = {};
+    try {
+      initialData = JSON.parse(document.getElementById("prefs-initial-data").textContent);
+    } catch (e) {}
+
+    // ---- Whisper model select (Custom / local path reveal) ----
+    var modelSelect = document.getElementById("p-model");
+    var modelCustomInput = document.getElementById("p-model-custom");
+    modelSelect.addEventListener("change", function () {
+      modelCustomInput.style.display = modelSelect.value === "__custom__" ? "block" : "none";
+    });
+
+    // ---- Folder browser (scan historical audio + fill path fields) ----
     var breadcrumb = document.getElementById("breadcrumb");
     var folderList = document.getElementById("folder-list");
+    var useAsRecordingsBtn = document.getElementById("use-as-recordings");
+    var useAsLogsBtn = document.getElementById("use-as-logs");
     var scanBtn = document.getElementById("scan-start");
-    var setLiveBtn = document.getElementById("scan-set-live");
     var cancelBtn = document.getElementById("scan-cancel");
     var noStabilityCheckbox = document.getElementById("scan-no-stability");
     var statusEl = document.getElementById("scan-status");
@@ -154,8 +383,9 @@
 
     function updateButtons() {
       var canAct = currentPath !== null && !isDriveList;
+      useAsRecordingsBtn.disabled = !canAct;
+      useAsLogsBtn.disabled = !canAct;
       scanBtn.disabled = !canAct || liveWatcherRunning || scanRunning;
-      setLiveBtn.disabled = !canAct || scanRunning;
       cancelBtn.style.display = scanRunning ? "" : "none";
       restartBtn.disabled = scanRunning;
       stopBtn.disabled = scanRunning || !liveWatcherRunning;
@@ -220,24 +450,19 @@
         .finally(function () { setTimeout(pollStatus, 3000); });
     }
 
+    useAsRecordingsBtn.addEventListener("click", function () {
+      if (currentPath) document.getElementById("p-recordings-dir").value = currentPath;
+    });
+    useAsLogsBtn.addEventListener("click", function () {
+      if (currentPath) document.getElementById("p-logs-dir").value = currentPath;
+    });
+
     scanBtn.addEventListener("click", function () {
       if (!currentPath) return;
       fetch("/api/scan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: currentPath, no_stability_check: noStabilityCheckbox.checked })
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (data) { statusEl.textContent = data.error || data.message || ""; })
-        .catch(function () {});
-    });
-
-    setLiveBtn.addEventListener("click", function () {
-      if (!currentPath) return;
-      fetch("/api/set-live-folder", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: currentPath })
       })
         .then(function (r) { return r.json(); })
         .then(function (data) { statusEl.textContent = data.error || data.message || ""; })
@@ -268,9 +493,445 @@
 
     browse(null);
     pollStatus();
+
+    // ---- Talkgroups (dynamic id -> name rows) ----
+    var talkgroupList = document.getElementById("talkgroup-list");
+    var talkgroupAddBtn = document.getElementById("talkgroup-add");
+
+    function addTalkgroupRow(id, name) {
+      var row = document.createElement("div");
+      row.className = "dynamic-row";
+      row.innerHTML =
+        '<input type="text" class="tg-id" placeholder="Talkgroup ID" style="width:120px">' +
+        '<input type="text" class="tg-name" placeholder="Friendly name" style="flex:1 1 200px">' +
+        '<button type="button" class="row-remove">Remove</button>';
+      row.querySelector(".tg-id").value = id || "";
+      row.querySelector(".tg-name").value = name || "";
+      row.querySelector(".row-remove").addEventListener("click", function () { row.remove(); });
+      talkgroupList.appendChild(row);
+    }
+
+    Object.keys(initialData.talkgroups || {}).forEach(function (id) {
+      addTalkgroupRow(id, initialData.talkgroups[id]);
+    });
+    talkgroupAddBtn.addEventListener("click", function () { addTalkgroupRow("", ""); });
+
+    function collectTalkgroups() {
+      var out = {};
+      talkgroupList.querySelectorAll(".dynamic-row").forEach(function (row) {
+        var id = row.querySelector(".tg-id").value.trim();
+        var name = row.querySelector(".tg-name").value.trim();
+        if (id && name) out[id] = name;
+      });
+      return out;
+    }
+
+    function setTalkgroupName(id, name) {
+      var rows = talkgroupList.querySelectorAll(".dynamic-row");
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].querySelector(".tg-id").value.trim() === id) {
+          rows[i].querySelector(".tg-name").value = name;
+          return;
+        }
+      }
+      addTalkgroupRow(id, name);
+    }
+
+    // ---- Import talkgroup names from SDRTrunk playlist ----
+    var sdrtrunkPathInput = document.getElementById("p-sdrtrunk-playlist");
+    var sdrtrunkFindBtn = document.getElementById("sdrtrunk-import-find");
+    var sdrtrunkStatusEl = document.getElementById("sdrtrunk-import-status");
+    var sdrtrunkResultsEl = document.getElementById("sdrtrunk-import-results");
+    var sdrtrunkActionsEl = document.getElementById("sdrtrunk-import-actions");
+    var sdrtrunkApplyBtn = document.getElementById("sdrtrunk-import-apply");
+
+    sdrtrunkFindBtn.addEventListener("click", function () {
+      sdrtrunkResultsEl.innerHTML = "";
+      sdrtrunkActionsEl.style.display = "none";
+      var path = sdrtrunkPathInput.value.trim();
+      if (!path) {
+        sdrtrunkStatusEl.textContent = "Enter a path to SDRTrunk's playlist XML file first.";
+        return;
+      }
+      sdrtrunkStatusEl.textContent = "Reading playlist...";
+      fetch("/api/sdrtrunk-aliases/preview?path=" + encodeURIComponent(path))
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.error) {
+            sdrtrunkStatusEl.textContent = data.error;
+            return;
+          }
+          if (!data.matches.length) {
+            sdrtrunkStatusEl.textContent = "Parsed " + data.total_aliases_parsed + " alias(es) -- no new or changed names found for talkgroups already listed above or heard in your call history.";
+            return;
+          }
+          sdrtrunkStatusEl.textContent = "Parsed " + data.total_aliases_parsed + " alias(es) -- " + data.matches.length + " suggestion(s):";
+          data.matches.forEach(function (match) {
+            var row = document.createElement("div");
+            row.className = "dynamic-row";
+            var label = match.current_name
+              ? match.talkgroup_id + ": \"" + match.current_name + "\" → \"" + match.proposed_name + "\""
+              : match.talkgroup_id + ": (unnamed) → \"" + match.proposed_name + "\"";
+            row.innerHTML =
+              '<label style="display:flex;align-items:center;gap:0.5rem;flex:1 1 auto;">' +
+              '<input type="checkbox" class="import-select" checked>' +
+              '<span></span></label>';
+            row.querySelector("span").textContent = label;
+            row.dataset.talkgroupId = match.talkgroup_id;
+            row.dataset.proposedName = match.proposed_name;
+            sdrtrunkResultsEl.appendChild(row);
+          });
+          sdrtrunkActionsEl.style.display = "";
+        })
+        .catch(function () { sdrtrunkStatusEl.textContent = "Request failed."; });
+    });
+
+    sdrtrunkApplyBtn.addEventListener("click", function () {
+      var applied = 0;
+      sdrtrunkResultsEl.querySelectorAll(".dynamic-row").forEach(function (row) {
+        if (row.querySelector(".import-select").checked) {
+          setTalkgroupName(row.dataset.talkgroupId, row.dataset.proposedName);
+          applied += 1;
+        }
+      });
+      sdrtrunkResultsEl.innerHTML = "";
+      sdrtrunkActionsEl.style.display = "none";
+      sdrtrunkStatusEl.textContent = "Applied " + applied + " name(s) to the list above -- click Save Preferences to persist.";
+    });
+
+    // ---- Notification rules (dynamic list) ----
+    var ruleList = document.getElementById("rule-list");
+    var ruleAddBtn = document.getElementById("rule-add");
+
+    function addRuleRow(rule) {
+      rule = rule || { name: "", enabled: true, match: "all", keywords: [], talkgroups: [] };
+      var row = document.createElement("div");
+      row.className = "dynamic-row";
+      row.innerHTML =
+        '<input type="text" class="rule-name" placeholder="Rule name" style="width:160px">' +
+        '<label style="display:flex;align-items:center;gap:0.3rem;font-size:0.85rem;">' +
+        '<input type="checkbox" class="rule-enabled"> Enabled</label>' +
+        '<select class="rule-match">' +
+        '<option value="all">all</option><option value="talkgroup">talkgroup</option><option value="keyword">keyword</option>' +
+        '</select>' +
+        '<input type="text" class="rule-extra" placeholder="comma-separated keywords or talkgroup ids" style="flex:1 1 220px">' +
+        '<button type="button" class="row-remove">Remove</button>';
+      row.querySelector(".rule-name").value = rule.name || "";
+      row.querySelector(".rule-enabled").checked = !!rule.enabled;
+      row.querySelector(".rule-match").value = rule.match || "all";
+      var extra = rule.match === "keyword" ? (rule.keywords || []) : (rule.talkgroups || []);
+      row.querySelector(".rule-extra").value = extra.join(", ");
+      row.querySelector(".row-remove").addEventListener("click", function () { row.remove(); });
+      ruleList.appendChild(row);
+    }
+
+    (initialData.notification_rules || []).forEach(addRuleRow);
+    ruleAddBtn.addEventListener("click", function () { addRuleRow(); });
+
+    function collectRules() {
+      var out = [];
+      ruleList.querySelectorAll(".dynamic-row").forEach(function (row) {
+        var name = row.querySelector(".rule-name").value.trim();
+        var match = row.querySelector(".rule-match").value;
+        var enabled = row.querySelector(".rule-enabled").checked;
+        var extraRaw = row.querySelector(".rule-extra").value;
+        var extraList = extraRaw.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+        var rule = { name: name, enabled: enabled, match: match };
+        if (match === "keyword") rule.keywords = extraList;
+        if (match === "talkgroup") rule.talkgroups = extraList.map(function (s) { return parseInt(s, 10); }).filter(function (n) { return !isNaN(n); });
+        out.push(rule);
+      });
+      return out;
+    }
+
+    // ---- Auto-start on boot ----
+    var autostartCheckbox = document.getElementById("p-autostart");
+    var autostartStatusEl = document.getElementById("autostart-status");
+
+    autostartCheckbox.addEventListener("change", function () {
+      var enabled = autostartCheckbox.checked;
+      autostartStatusEl.textContent = "Working...";
+      fetch("/api/autostart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: enabled })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.error) {
+            autostartCheckbox.checked = !enabled;
+            autostartStatusEl.textContent = data.error;
+          } else {
+            autostartStatusEl.textContent = data.message || "";
+          }
+        })
+        .catch(function () {
+          autostartCheckbox.checked = !enabled;
+          autostartStatusEl.textContent = "Request failed.";
+        });
+    });
+
+    // ---- Accounts ----
+    var accountList = document.getElementById("account-list");
+    var accountCreateBtn = document.getElementById("account-create");
+    var accountStatusEl = document.getElementById("account-status");
+
+    function addAccountRow(username, role) {
+      var row = document.createElement("div");
+      row.className = "dynamic-row";
+      row.dataset.username = username;
+      var label = document.createElement("span");
+      label.textContent = username + " (" + role + ")";
+      var removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "row-remove account-delete";
+      removeBtn.textContent = "Remove";
+      row.appendChild(label);
+      row.appendChild(removeBtn);
+      accountList.appendChild(row);
+      return row;
+    }
+
+    function wireAccountDelete(row) {
+      row.querySelector(".account-delete").addEventListener("click", function () {
+        var username = row.dataset.username;
+        if (!confirm("Remove account '" + username + "'?")) return;
+        fetch("/api/accounts/" + encodeURIComponent(username), { method: "DELETE" })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.error) {
+              accountStatusEl.textContent = data.error;
+            } else {
+              row.remove();
+              accountStatusEl.textContent = data.message || "";
+            }
+          })
+          .catch(function () { accountStatusEl.textContent = "Request failed."; });
+      });
+    }
+
+    accountList.querySelectorAll(".dynamic-row").forEach(wireAccountDelete);
+
+    accountCreateBtn.addEventListener("click", function () {
+      var username = document.getElementById("p-new-username").value.trim();
+      var password = document.getElementById("p-new-password").value;
+      var role = document.getElementById("p-new-role").value;
+      accountStatusEl.textContent = "Creating...";
+      fetch("/api/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: username, password: password, role: role })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          accountStatusEl.textContent = data.message || data.error || "";
+          if (!data.error) {
+            wireAccountDelete(addAccountRow(username.toLowerCase(), role));
+            document.getElementById("p-new-username").value = "";
+            document.getElementById("p-new-password").value = "";
+          }
+        })
+        .catch(function () { accountStatusEl.textContent = "Request failed."; });
+    });
+
+    // ---- Save Preferences ----
+    var saveBtn = document.getElementById("prefs-save");
+    var saveStatusEl = document.getElementById("prefs-save-status");
+
+    saveBtn.addEventListener("click", function () {
+      var payload = {
+        scalars: {
+          "paths.recordings_dir": document.getElementById("p-recordings-dir").value,
+          "paths.logs_dir": document.getElementById("p-logs-dir").value,
+          "capture.plugin": document.getElementById("p-plugin").value,
+          "capture.auto_launch": document.getElementById("p-auto-launch").checked,
+          "capture.executable": document.getElementById("p-executable").value,
+          "capture.arguments": document.getElementById("p-arguments").value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean),
+          "capture.restart_on_exit": document.getElementById("p-restart-on-exit").checked,
+          "capture.restart_delay_seconds": parseInt(document.getElementById("p-restart-delay").value, 10) || 0,
+          "whisper.model": document.getElementById("p-model").value === "__custom__"
+            ? document.getElementById("p-model-custom").value.trim()
+            : document.getElementById("p-model").value,
+          "whisper.device": document.getElementById("p-device").value,
+          "whisper.compute_type": document.getElementById("p-compute-type").value,
+          "whisper.beam_size": parseInt(document.getElementById("p-beam-size").value, 10) || 1,
+          "whisper.vad_filter": document.getElementById("p-vad-filter").checked,
+          "logging.active_window_seconds": parseInt(document.getElementById("p-active-window").value, 10) || 0,
+          "logging.header_silence_minutes": parseInt(document.getElementById("p-header-silence").value, 10) || 0,
+          "logging.show_radio_id": document.getElementById("p-show-radio-id").checked,
+          "logging.hallucination_phrases": document.getElementById("p-hallucination-phrases").value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean),
+          "logging.sdrtrunk_playlist_path": document.getElementById("p-sdrtrunk-playlist").value.trim(),
+          "notifications.enabled": document.getElementById("p-notif-enabled").checked,
+          "notifications.ntfy.server": document.getElementById("p-ntfy-server").value,
+          "notifications.ntfy.topic": document.getElementById("p-ntfy-topic").value,
+          "dashboard.host": document.getElementById("p-host").value,
+          "dashboard.port": parseInt(document.getElementById("p-port").value, 10) || 8420,
+          "dashboard.page_size": parseInt(document.getElementById("p-page-size").value, 10) || 50,
+          "debug.show_console": document.getElementById("p-show-console").checked,
+          "auth.enabled": document.getElementById("p-auth-enabled").checked,
+          "features.map_enabled": document.getElementById("p-map-enabled").checked,
+          "features.editing_enabled": document.getElementById("p-editing-enabled").checked
+        },
+        talkgroups: collectTalkgroups(),
+        notification_rules: collectRules()
+      };
+
+      saveStatusEl.textContent = "Saving...";
+      fetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) { saveStatusEl.textContent = data.error || data.message || ""; })
+        .catch(function () { saveStatusEl.textContent = "Save failed."; });
+    });
+
+    // ---- Shut down system ----
+    var shutdownBtn = document.getElementById("shutdown-system");
+    var shutdownZone = document.getElementById("shutdown-zone");
+    var shutdownChoices = document.getElementById("shutdown-choices");
+    var shutdownStopAllBtn = document.getElementById("shutdown-stop-all");
+    var shutdownKeepRecordingBtn = document.getElementById("shutdown-keep-recording");
+    var shutdownCancelBtn = document.getElementById("shutdown-cancel");
+
+    function doShutdown(mode, confirmMessage) {
+      if (!confirm(confirmMessage)) return;
+      shutdownStopAllBtn.disabled = true;
+      shutdownKeepRecordingBtn.disabled = true;
+      fetch("/api/shutdown", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: mode })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) { saveStatusEl.textContent = data.message || data.error || "Shutting down..."; })
+        .catch(function () { saveStatusEl.textContent = "Shutting down..."; });
+    }
+
+    shutdownBtn.addEventListener("click", function () {
+      shutdownZone.style.display = "none";
+      shutdownChoices.style.display = "";
+    });
+    shutdownCancelBtn.addEventListener("click", function () {
+      shutdownChoices.style.display = "none";
+      shutdownZone.style.display = "";
+    });
+    shutdownStopAllBtn.addEventListener("click", function () {
+      doShutdown("stop_all", "Stop the live watcher, its capture tool, and this dashboard? You'll need to relaunch RadioScribe to use it again.");
+    });
+    shutdownKeepRecordingBtn.addEventListener("click", function () {
+      doShutdown("keep_recording", "Close this dashboard while the live watcher and its capture tool keep running unattended? " +
+        "If you later close the capture tool (e.g. SDRTrunk) yourself, the live watcher will stop instead of relaunching it.");
+    });
   }
 
+  function initVersionBadge() {
+    var badge = document.getElementById("version-badge");
+    var popover = document.getElementById("version-popover");
+    var content = document.getElementById("version-popover-content");
+    if (!badge) return;
+    var checked = false;
+
+    function check() {
+      content.textContent = "Checking for updates...";
+      fetch("/api/version-check")
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (!data.checked) {
+            content.textContent = "v" + data.current + " -- couldn't check for updates (offline?).";
+            return;
+          }
+          if (data.up_to_date) {
+            content.textContent = "v" + data.current + " -- up to date.";
+          } else {
+            content.innerHTML = "v" + data.current + " -- update available: v" + data.latest +
+              ' (<a href="' + data.repo_url + '" target="_blank" rel="noopener">view on GitHub</a>)';
+          }
+        })
+        .catch(function () { content.textContent = "Couldn't check for updates."; });
+    }
+
+    badge.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var opening = popover.hidden;
+      popover.hidden = !opening;
+      if (opening && !checked) {
+        checked = true;
+        check();
+      }
+    });
+
+    document.addEventListener("click", function (e) {
+      if (!popover.hidden && !popover.contains(e.target) && e.target !== badge) {
+        popover.hidden = true;
+      }
+    });
+  }
+
+  function initSessions() {
+    var createBtn = document.getElementById("session-create");
+    var statusEl = document.getElementById("session-status");
+
+    document.querySelectorAll(".session-activate").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var row = btn.closest(".session-row");
+        var id = row.dataset.id;
+        if (!confirm("Switch to this session? The live watcher must be stopped first.")) return;
+        btn.disabled = true;
+        fetch("/api/sessions/" + encodeURIComponent(id) + "/activate", { method: "POST" })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.error) {
+              statusEl.textContent = data.error;
+              btn.disabled = false;
+            } else {
+              window.location.reload();
+            }
+          })
+          .catch(function () { statusEl.textContent = "Request failed."; btn.disabled = false; });
+      });
+    });
+
+    createBtn.addEventListener("click", function () {
+      var name = document.getElementById("s-new-name").value.trim();
+      var baseDir = document.getElementById("s-new-folder").value.trim();
+      if (!name || !baseDir) {
+        statusEl.textContent = "Name and folder are both required.";
+        return;
+      }
+      createBtn.disabled = true;
+      statusEl.textContent = "Creating...";
+      fetch("/api/sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, base_dir: baseDir })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.error) {
+            statusEl.textContent = data.error;
+            createBtn.disabled = false;
+            return;
+          }
+          return fetch("/api/sessions/" + encodeURIComponent(data.id) + "/activate", { method: "POST" })
+            .then(function (r) { return r.json(); })
+            .then(function (activateData) {
+              if (activateData.error) {
+                statusEl.textContent = activateData.error;
+                createBtn.disabled = false;
+              } else {
+                window.location.reload();
+              }
+            });
+        })
+        .catch(function () { statusEl.textContent = "Request failed."; createBtn.disabled = false; });
+    });
+  }
+
+  initVersionBadge();
   if (window.RS_MODE === "live") initLive();
   if (window.RS_MODE === "history") initHistory();
-  if (window.RS_MODE === "scan") initScan();
+  if (window.RS_MODE === "preferences") initPreferences();
+  if (window.RS_MODE === "sessions") initSessions();
 })();

@@ -1,3 +1,5 @@
 faster-whisper>=1.0.0
 PyYAML>=6.0
 Flask>=3.0
+ruamel.yaml>=0.18
+fpdf2>=2.7

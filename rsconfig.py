@@ -29,6 +29,17 @@ def load_config(path: str) -> dict:
         )
         cfg["capture"] = {"plugin": "sdrtrunk", **cfg["sdrtrunk"]}
 
+    # Sections added after initial release -- fill in defaults for an
+    # upgrading install's config.yaml that predates them, so templates that
+    # reference e.g. cfg.auth.enabled directly (not via .get()) don't raise
+    # on a plain dict-access chain that's missing a level.
+    cfg.setdefault("debug", {}).setdefault("show_console", False)
+    cfg.setdefault("auth", {}).setdefault("enabled", False)
+    features = cfg.setdefault("features", {})
+    features.setdefault("map_enabled", False)
+    features.setdefault("editing_enabled", False)
+    cfg.setdefault("logging", {}).setdefault("sdrtrunk_playlist_path", "")
+
     base_dir = config_path.parent.resolve()
 
     def resolve(p: str) -> str:

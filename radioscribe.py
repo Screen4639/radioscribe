@@ -9,6 +9,7 @@ is selected via config.yaml's `capture.plugin` (see plugins/).
 import argparse
 import logging
 import logging.handlers
+import os
 import sqlite3
 import subprocess
 import sys
@@ -18,10 +19,12 @@ from pathlib import Path
 
 from faster_whisper import WhisperModel
 
+import location
 import logstore
 import notifier
 import pidlock
 import plugins
+import proclaunch
 from plugins.base import CapturePlugin
 from rsconfig import get_version, load_config
 
@@ -112,8 +115,10 @@ class ProcessLauncher:
     config.yaml's `capture.executable` points at (SDRTrunk today; nothing
     here is SDRTrunk-specific)."""
 
-    def __init__(self, cfg: dict):
+    def __init__(self, cfg: dict, db_dir: Path, show_console: bool = False):
         self.cfg = cfg
+        self.db_dir = db_dir
+        self.show_console = show_console
         self._stop = threading.Event()
         self._thread = None
 
@@ -130,11 +135,21 @@ class ProcessLauncher:
         while not self._stop.is_set():
             log.info("Launching capture tool: %s", self.cfg["executable"])
             try:
-                proc = subprocess.Popen([self.cfg["executable"], *self.cfg.get("arguments", [])])
+                proc = subprocess.Popen(
+                    [self.cfg["executable"], *self.cfg.get("arguments", [])],
+                    creationflags=proclaunch.creation_flags(self.show_console),
+                )
                 proc.wait()
                 log.warning("Capture tool exited with code %s", proc.returncode)
             except OSError as exc:
                 log.error("Failed to launch capture tool: %s", exc)
+
+            if pidlock.has_no_restart_flag(self.db_dir):
+                log.warning(
+                    "Dashboard was shut down with 'keep recording' and the capture tool has now "
+                    "exited -- stopping the whole live watcher instead of relaunching it."
+                )
+                os._exit(0)
 
             if not self.cfg.get("restart_on_exit") or self._stop.is_set():
                 return
@@ -149,6 +164,7 @@ def process_file(
     cfg: dict,
     plugin: CapturePlugin,
     check_stability: bool = True,
+    location_plugin: location.LocationPlugin | None = None,
 ) -> str:
     """Transcribe and log one call. Returns a status string ("transcribed",
     "duplicate", "unrecognized", "empty", "hallucination", "error") -- used
@@ -190,6 +206,10 @@ def process_file(
         "transcript": transcript,
         "audio_file": path.name,
     }
+
+    coords = (location_plugin or location.NullLocationPlugin()).get_location(row)
+    if coords:
+        row["latitude"], row["longitude"] = coords
 
     try:
         row_id = logstore.insert_call(conn, row)
@@ -304,17 +324,26 @@ def run_batch(cfg: dict, plugin: CapturePlugin, batch_dir: Path, check_stability
     log.info("Batch complete: %d file(s) found, %s", len(files), summary)
 
 
-def add_diagnostics_file_handler(logs_dir: str) -> None:
+def add_diagnostics_file_handler(logs_dir, filename: str = "radioscribe_app.log"):
     """A rotating diagnostics log (distinct from the daily call-transcript
-    logs) so failures are visible even when running headlessly at boot with
-    no attached console."""
-    path = Path(logs_dir)
-    path.mkdir(parents=True, exist_ok=True)
-    handler = logging.handlers.RotatingFileHandler(
-        path / "radioscribe_app.log", maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
-    )
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    logging.getLogger().addHandler(handler)
+    logs) so failures are visible even when running headlessly with no
+    attached console -- including under pythonw.exe, where sys.stdout/stderr
+    are literally None (not just redirected), so logging.basicConfig()'s
+    console handler silently drops everything. Returns the handler, or None
+    if it couldn't be attached (e.g. an unwritable fallback location) --
+    callers should degrade gracefully, since this may run before config has
+    even loaded successfully."""
+    try:
+        path = Path(logs_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            path / filename, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logging.getLogger().addHandler(handler)
+        return handler
+    except OSError:
+        return None
 
 
 def main():
@@ -337,6 +366,13 @@ def main():
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    # Attach a fallback file handler before anything else can fail, so a
+    # config-load failure is never silent -- with the console hidden
+    # (pythonw.exe), the console-only basicConfig() handler above reaches no
+    # one.
+    fallback_logs_dir = Path(__file__).parent / "logs"
+    bootstrap_handler = add_diagnostics_file_handler(fallback_logs_dir)
     log.info("RadioScribe %s starting up", get_version())
 
     try:
@@ -345,7 +381,13 @@ def main():
         log.exception("Failed to load config from %s -- cannot continue", args.config)
         sys.exit(1)
 
-    add_diagnostics_file_handler(cfg["paths"]["logs_dir"])
+    real_logs_dir = Path(cfg["paths"]["logs_dir"])
+    if bootstrap_handler is not None and real_logs_dir.resolve() != fallback_logs_dir.resolve():
+        logging.getLogger().removeHandler(bootstrap_handler)
+        bootstrap_handler.close()
+        add_diagnostics_file_handler(real_logs_dir)
+    elif bootstrap_handler is None:
+        add_diagnostics_file_handler(real_logs_dir)
 
     try:
         plugin_cls = plugins.get_plugin(cfg["capture"]["plugin"])
@@ -395,7 +437,10 @@ def main():
                   "(it would launch a second capture-tool instance too)", running)
         sys.exit(1)
 
-    launcher = ProcessLauncher(cfg["capture"])
+    pidlock.clear_no_restart_flag(db_dir)  # a fresh start always resumes normal restart_on_exit behavior
+
+    show_console = cfg.get("debug", {}).get("show_console", False)
+    launcher = ProcessLauncher(cfg["capture"], db_dir, show_console=show_console)
     launcher.start()
 
     pidlock.write_pid(live_pid_path)

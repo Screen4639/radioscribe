@@ -10,15 +10,25 @@ import logging.handlers
 import re
 import sqlite3
 import string
+import subprocess
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 
-from flask import Flask, g, jsonify, render_template, request
+from flask import Flask, g, jsonify, redirect, render_template, request, send_file, session, url_for
 
+import auth
 import configedit
+import historyexport
 import livecontrol
 import logstore
 import pidlock
 import scanjobs
+import sdrtrunk_aliases
+import sessions
 from rsconfig import get_version, load_config
 
 DAILY_LOG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.log$")
@@ -48,10 +58,54 @@ def close_conn(_exc):
 
 @app.context_processor
 def inject_display_settings():
+    logging_cfg = app.config["RS_CONFIG"]["logging"]
+    features_cfg = app.config["RS_CONFIG"].get("features", {})
+    auth_enabled = bool(app.config["RS_CONFIG"].get("auth", {}).get("enabled", False))
+    can_edit = (not auth_enabled) or session.get("role") == "editor"
     return {
-        "show_radio_id": app.config["RS_CONFIG"]["logging"].get("show_radio_id", False),
+        "show_radio_id": logging_cfg.get("show_radio_id", False),
+        "active_window_seconds": logging_cfg["active_window_seconds"],
+        "header_silence_minutes": logging_cfg["header_silence_minutes"],
         "version": get_version(),
+        "auth_enabled": auth_enabled,
+        "csrf_token": auth.generate_csrf_token() if auth_enabled else "",
+        "current_username": session.get("user") if auth_enabled else None,
+        "current_role": session.get("role") if auth_enabled else None,
+        "map_enabled": bool(features_cfg.get("map_enabled", False)),
+        "editing_enabled": bool(features_cfg.get("editing_enabled", False)) and can_edit,
     }
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login_page():
+    app_root = app.config["RS_APP_ROOT"]
+    error = None
+
+    if request.method == "POST":
+        ip = request.remote_addr or "unknown"
+        if auth.is_rate_limited(ip):
+            error = "Too many failed attempts. Try again in a few minutes."
+        else:
+            username = request.form.get("username", "")
+            password = request.form.get("password", "")
+            user = auth.verify_login(app_root, username, password)
+            if user:
+                auth.clear_login_failures(ip)
+                session.clear()  # never reuse a pre-login session id
+                session["user"] = user["username"]
+                session["role"] = user["role"]
+                next_path = request.args.get("next") or url_for("live")
+                return redirect(next_path)
+            auth.record_login_failure(ip)
+            error = "Invalid username or password."
+
+    return render_template("login.html", error=error)
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    return redirect(url_for("login_page"))
 
 
 @app.route("/")
@@ -114,12 +168,87 @@ def api_history():
     return jsonify(calls=display, total=total, page_size=page_size)
 
 
+@app.route("/api/calls/<int:call_id>/edit", methods=["POST"])
+@auth.require_role("editor")
+def api_edit_call(call_id):
+    if not app.config["RS_CONFIG"].get("features", {}).get("editing_enabled", False):
+        return jsonify(error="Editing is turned off in Preferences."), 403
+
+    body = request.get_json(force=True, silent=True) or {}
+    ok = logstore.update_call(get_conn(), call_id, transcript=body.get("transcript"), notes=body.get("notes"))
+    if not ok:
+        return jsonify(error="No such call."), 404
+
+    row = get_conn().execute("SELECT edited FROM calls WHERE id = ?", (call_id,)).fetchone()
+    return jsonify(message="Saved.", edited=bool(row["edited"]))
+
+
+@app.route("/api/history/export.pdf")
+def api_history_export_pdf():
+    conn = get_conn()
+    rows = logstore.search_calls_all(
+        conn,
+        date=request.args.get("date") or None,
+        talkgroup_id=request.args.get("talkgroup") or None,
+        keyword=request.args.get("keyword") or None,
+    )
+    logging_cfg = app.config["RS_CONFIG"]["logging"]
+    display = logstore.compute_display(
+        rows, logging_cfg["active_window_seconds"], logging_cfg["header_silence_minutes"]
+    )
+    pdf_bytes = historyexport.build_pdf(display)
+
+    filename = f"radioscribe-history-{datetime.now().strftime('%Y%m%d-%H%M%S')}.pdf"
+    return send_file(
+        BytesIO(pdf_bytes),
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=filename,
+    )
+
+
 def _db_dir() -> Path:
     return Path(app.config["RS_CONFIG"]["paths"]["db_path"]).parent
 
 
 def _logs_dir() -> Path:
     return Path(app.config["RS_CONFIG"]["paths"]["logs_dir"])
+
+
+def _show_console() -> bool:
+    return bool(app.config["RS_CONFIG"].get("debug", {}).get("show_console", False))
+
+
+_VERSION_CHECK_URL = "https://raw.githubusercontent.com/Screen4639/radioscribe/main/VERSION"
+_REPO_URL = "https://github.com/Screen4639/radioscribe"
+
+
+def _version_tuple(version: str) -> tuple:
+    parts = []
+    for part in version.strip().split("."):
+        try:
+            parts.append(int(part))
+        except ValueError:
+            break
+    return tuple(parts)
+
+
+@app.route("/api/version-check")
+def api_version_check():
+    current = get_version()
+    try:
+        req = urllib.request.Request(_VERSION_CHECK_URL, headers={"User-Agent": "RadioScribe"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            latest = resp.read().decode("utf-8").strip()
+        return jsonify(
+            checked=True,
+            current=current,
+            latest=latest,
+            up_to_date=_version_tuple(current) >= _version_tuple(latest),
+            repo_url=_REPO_URL,
+        )
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        return jsonify(checked=False, current=current, error=str(exc), repo_url=_REPO_URL)
 
 
 def _enumerate_drives() -> list:
@@ -131,12 +260,230 @@ def _enumerate_drives() -> list:
     return drives
 
 
-@app.route("/scan")
-def scan_page():
-    return render_template("scan.html")
+def _reload_config() -> None:
+    """Re-read config.yaml from disk into the in-memory cache, so a
+    Preferences save takes effect for this dashboard process (dashboard
+    display settings, paths used by /api/browse's default, etc.) without
+    needing to restart webapp.py. Does NOT affect an already-running
+    radioscribe.py, which holds its own config in memory for its whole
+    run -- that still needs a Restart Live Watcher click."""
+    app.config["RS_CONFIG"] = load_config(app.config["RS_CONFIG_PATH"])
+
+
+def _autostart_registered() -> bool:
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-ScheduledTask -TaskName 'RadioScribe Pipeline' -ErrorAction SilentlyContinue) -ne $null"],
+            capture_output=True, text=True, timeout=15,
+        )
+        return result.stdout.strip().lower() == "true"
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@app.route("/preferences")
+@auth.require_role("editor")
+def preferences_page():
+    accounts = auth.load_users(app.config["RS_APP_ROOT"])
+    return render_template(
+        "preferences.html", cfg=app.config["RS_CONFIG"], autostart_registered=_autostart_registered(),
+        accounts=[{"username": u["username"], "role": u["role"]} for u in accounts],
+    )
+
+
+_PATH_KEYS = ("paths.recordings_dir", "paths.logs_dir")
+
+
+@app.route("/api/sdrtrunk-aliases/preview")
+@auth.require_role("editor")
+def api_sdrtrunk_aliases_preview():
+    path = request.args.get("path") or app.config["RS_CONFIG"]["logging"].get("sdrtrunk_playlist_path", "")
+    if not path:
+        return jsonify(error="No SDRTrunk playlist path given."), 400
+
+    try:
+        aliases = sdrtrunk_aliases.parse_playlist(path)
+    except (OSError, ET.ParseError) as exc:
+        return jsonify(error=f"Couldn't read that playlist file: {exc}"), 400
+
+    existing = app.config["RS_CONFIG"]["logging"].get("talkgroups", {}) or {}
+    existing = {str(k): v for k, v in existing.items()}
+    heard = {row["talkgroup_id"] for row in logstore.distinct_talkgroups(get_conn()) if row["talkgroup_id"]}
+    relevant_ids = set(existing.keys()) | heard
+
+    matches = []
+    for talkgroup_id in relevant_ids:
+        proposed = aliases.get(talkgroup_id)
+        if not proposed:
+            continue
+        current = existing.get(talkgroup_id)
+        if proposed == current:
+            continue
+        matches.append({"talkgroup_id": talkgroup_id, "current_name": current, "proposed_name": proposed})
+
+    matches.sort(key=lambda m: int(m["talkgroup_id"]) if m["talkgroup_id"].isdigit() else 0)
+    return jsonify(matches=matches, total_aliases_parsed=len(aliases))
+
+
+@app.route("/api/preferences", methods=["POST"])
+@auth.require_role("editor")
+def api_save_preferences():
+    body = request.get_json(force=True, silent=True) or {}
+    config_path = app.config["RS_CONFIG_PATH"]
+
+    try:
+        scalars = body.get("scalars")
+        if scalars:
+            # The folder-browser fills path fields with Path.__str__()'s
+            # backslash form on Windows -- normalize to forward slashes,
+            # matching this project's documented config.yaml convention
+            # ("use forward slashes even on Windows") and what the old
+            # set_recordings_dir used to do.
+            for key in _PATH_KEYS:
+                if key in scalars and isinstance(scalars[key], str):
+                    scalars[key] = scalars[key].replace("\\", "/")
+
+            if scalars.get("auth.enabled") is True and not app.config["RS_CONFIG"].get("auth", {}).get("enabled", False):
+                editors = [u for u in auth.load_users(app.config["RS_APP_ROOT"]) if u["role"] == "editor"]
+                if not editors:
+                    return jsonify(error="Create at least one editor account below before turning login on -- "
+                                          "otherwise nobody could log back in."), 400
+
+            configedit.update_scalars(config_path, scalars)
+
+        talkgroups = body.get("talkgroups")
+        if talkgroups is not None:
+            configedit.set_talkgroups(config_path, talkgroups)
+
+        rules = body.get("notification_rules")
+        if rules is not None:
+            configedit.set_notification_rules(config_path, rules)
+    except (OSError, ValueError, KeyError) as exc:
+        return jsonify(error=f"Failed to save: {exc}"), 500
+
+    _reload_config()
+    return jsonify(message="Preferences saved. Restart the live watcher for pipeline-related changes to take effect.")
+
+
+@app.route("/api/accounts")
+@auth.require_role("editor")
+def api_accounts_list():
+    users = auth.load_users(app.config["RS_APP_ROOT"])
+    return jsonify(accounts=[{"username": u["username"], "role": u["role"]} for u in users])
+
+
+@app.route("/api/accounts", methods=["POST"])
+@auth.require_role("editor")
+def api_accounts_create():
+    body = request.get_json(force=True, silent=True) or {}
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    role = body.get("role")
+    if not username or not password or role not in ("viewer", "editor"):
+        return jsonify(error="Username, password, and a valid role are required."), 400
+    if len(password) < 8:
+        return jsonify(error="Password must be at least 8 characters."), 400
+
+    try:
+        auth.create_user(app.config["RS_APP_ROOT"], username, password, role)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    return jsonify(message=f"Created {role} account '{username}'.")
+
+
+@app.route("/api/accounts/<username>", methods=["DELETE"])
+@auth.require_role("editor")
+def api_accounts_delete(username):
+    app_root = app.config["RS_APP_ROOT"]
+    users = auth.load_users(app_root)
+    target = next((u for u in users if u["username"] == username.strip().lower()), None)
+    if not target:
+        return jsonify(error="No such account."), 404
+
+    if target["role"] == "editor" and len([u for u in users if u["role"] == "editor"]) <= 1:
+        return jsonify(error="Can't delete the last editor account -- create another editor account first."), 400
+
+    auth.delete_user(app_root, username)
+    return jsonify(message=f"Deleted account '{username}'.")
+
+
+@app.route("/sessions")
+@auth.require_role("editor")
+def sessions_page():
+    config_path = app.config["RS_CONFIG_PATH"]
+    return render_template(
+        "sessions.html",
+        session_list=sessions.list_sessions(config_path),
+        active_id=sessions.get_active_id(config_path),
+        live_watcher_running=bool(pidlock.read_running_pid(_db_dir() / "live.pid")),
+    )
+
+
+@app.route("/api/sessions", methods=["POST"])
+@auth.require_role("editor")
+def api_sessions_create():
+    body = request.get_json(force=True, silent=True) or {}
+    name = (body.get("name") or "").strip()
+    base_dir = (body.get("base_dir") or "").strip()
+    if not name or not base_dir:
+        return jsonify(error="A session name and a folder are both required."), 400
+
+    try:
+        session_id = sessions.create_session(app.config["RS_CONFIG_PATH"], name, base_dir)
+    except OSError as exc:
+        return jsonify(error=f"Couldn't create session: {exc}"), 500
+    return jsonify(message=f"Session '{name}' created.", id=session_id)
+
+
+@app.route("/api/sessions/<session_id>/activate", methods=["POST"])
+@auth.require_role("editor")
+def api_sessions_activate(session_id):
+    db_dir = _db_dir()
+    live_pid = pidlock.read_running_pid(db_dir / "live.pid")
+    if live_pid:
+        return jsonify(error=f"Stop the live watcher (PID {live_pid}) before switching sessions."), 409
+    batch_pid = pidlock.read_running_pid(db_dir / "batch.pid")
+    if batch_pid:
+        return jsonify(error=f"A batch scan (PID {batch_pid}) is running -- wait for it to finish first."), 409
+
+    ok, message = sessions.activate_session(app.config["RS_CONFIG_PATH"], session_id)
+    if not ok:
+        return jsonify(error=message), 404
+    _reload_config()
+    return jsonify(message=message)
+
+
+@app.route("/api/autostart/status")
+@auth.require_role("editor")
+def api_autostart_status():
+    return jsonify(registered=_autostart_registered())
+
+
+@app.route("/api/autostart", methods=["POST"])
+@auth.require_role("editor")
+def api_autostart():
+    body = request.get_json(force=True, silent=True) or {}
+    enable = bool(body.get("enabled"))
+    script_name = "install_autostart.ps1" if enable else "uninstall_autostart.ps1"
+    script_path = Path(__file__).parent / "scripts" / script_name
+
+    try:
+        result = subprocess.run(
+            ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script_path)],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return jsonify(error=f"Failed to run {script_name}: {exc}"), 500
+
+    output = (result.stdout + result.stderr).strip()
+    if result.returncode != 0:
+        return jsonify(error=output or f"{script_name} exited with code {result.returncode}"), 500
+    return jsonify(message=output or "Done.", registered=enable)
 
 
 @app.route("/api/browse")
+@auth.require_role("editor")
 def api_browse():
     raw_path = request.args.get("path")
     recordings_parent = Path(app.config["RS_CONFIG"]["paths"]["recordings_dir"]).parent
@@ -169,6 +516,7 @@ def api_browse():
 
 
 @app.route("/api/scan", methods=["POST"])
+@auth.require_role("editor")
 def api_scan_start():
     body = request.get_json(force=True, silent=True) or {}
     path = body.get("path")
@@ -181,7 +529,8 @@ def api_scan_start():
         return jsonify(error=f"The live watcher (PID {running}) is running -- stop it before scanning."), 409
 
     started, message = scanjobs.start_scan(
-        app.config["RS_CONFIG_PATH"], Path(path), bool(body.get("no_stability_check")), db_dir, _logs_dir()
+        app.config["RS_CONFIG_PATH"], Path(path), bool(body.get("no_stability_check")), db_dir, _logs_dir(),
+        show_console=_show_console(),
     )
     if not started:
         return jsonify(error=message), 409
@@ -189,6 +538,7 @@ def api_scan_start():
 
 
 @app.route("/api/scan/status")
+@auth.require_role("editor")
 def api_scan_status():
     db_dir = _db_dir()
     status = scanjobs.get_status(db_dir, _logs_dir())
@@ -197,34 +547,24 @@ def api_scan_status():
 
 
 @app.route("/api/scan/cancel", methods=["POST"])
+@auth.require_role("editor")
 def api_scan_cancel():
     return jsonify(cancelled=scanjobs.cancel_scan(_db_dir()))
 
 
-@app.route("/api/set-live-folder", methods=["POST"])
-def api_set_live_folder():
-    body = request.get_json(force=True, silent=True) or {}
-    path = body.get("path")
-    if not path or not Path(path).is_dir():
-        return jsonify(error="Not a valid folder"), 400
-
-    try:
-        configedit.set_recordings_dir(app.config["RS_CONFIG_PATH"], path)
-    except (OSError, ValueError) as exc:
-        return jsonify(error=str(exc)), 500
-
-    return jsonify(message="recordings_dir updated. Restart radioscribe.py for this to take effect.")
-
-
 @app.route("/api/restart-live", methods=["POST"])
+@auth.require_role("editor")
 def api_restart_live():
-    ok, message = livecontrol.restart_live(app.config["RS_CONFIG_PATH"], _db_dir(), _logs_dir())
+    ok, message = livecontrol.restart_live(
+        app.config["RS_CONFIG_PATH"], _db_dir(), _logs_dir(), show_console=_show_console()
+    )
     if not ok:
         return jsonify(error=message), 409
     return jsonify(message=message)
 
 
 @app.route("/api/stop-live", methods=["POST"])
+@auth.require_role("editor")
 def api_stop_live():
     ok, message = livecontrol.stop_live(_db_dir())
     if not ok:
@@ -233,6 +573,7 @@ def api_stop_live():
 
 
 @app.route("/api/clear-history", methods=["POST"])
+@auth.require_role("editor")
 def api_clear_history():
     body = request.get_json(force=True, silent=True) or {}
     if not body.get("confirm"):
@@ -249,31 +590,129 @@ def api_clear_history():
     return jsonify(message=f"Cleared {deleted} call(s) and {removed_logs} daily log file(s).")
 
 
+@app.route("/api/shutdown", methods=["POST"])
+@auth.require_role("editor")
+def api_shutdown():
+    """Shuts down this dashboard process. Two modes:
+
+    - "stop_all" (default): also stops the live watcher and its capture tool
+      (e.g. SDRTrunk) -- nothing of RadioScribe's is left running afterward.
+      Always "succeeds" from the caller's perspective whether or not a live
+      watcher or batch scan happened to be running.
+    - "keep_recording": leaves the live watcher and capture tool running
+      unattended, closing only the dashboard. Also sets a flag so that if the
+      capture tool is later closed manually (with no dashboard left to stop
+      it from), the live watcher stops itself instead of relaunching it
+      forever per capture.restart_on_exit."""
+    body = request.get_json(force=True, silent=True) or {}
+    mode = body.get("mode", "stop_all")
+
+    if mode == "keep_recording":
+        pidlock.set_no_restart_flag(_db_dir())
+        message = "Dashboard shutting down. The live watcher keeps recording in the background."
+    else:
+        scanjobs.cancel_scan(_db_dir())
+        livecontrol.stop_live_if_running(_db_dir())
+        message = "Shutting down. Close this tab; relaunch RadioScribe to use it again."
+
+    response = jsonify(message=message)
+
+    def _terminate(_exc=None):
+        # sys.exit() only ends this request's worker thread, not the process
+        # -- os._exit() is what actually terminates it. Fires once Werkzeug
+        # has fully closed this response, so the client reliably gets the
+        # confirmation before the process disappears.
+        import os
+        import threading
+        threading.Timer(0.5, os._exit, args=(0,)).start()
+
+    response.call_on_close(_terminate)
+    return response
+
+
 def create_app(config_path: str = "config.yaml") -> Flask:
     app.config["RS_CONFIG"] = load_config(config_path)
     app.config["RS_CONFIG_PATH"] = str(Path(config_path).resolve())
+    app_root = Path(app.config["RS_CONFIG_PATH"]).parent
+    app.config["RS_APP_ROOT"] = app_root
+    app.secret_key = auth.get_or_create_secret_key(app_root)
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    sessions.ensure_default_session(app.config["RS_CONFIG_PATH"], app.config["RS_CONFIG"])
     return app
 
 
-def add_diagnostics_file_handler(logs_dir: str) -> None:
-    """Rotating diagnostics log so failures are visible when running
-    headlessly at boot with no attached console."""
-    path = Path(logs_dir)
-    path.mkdir(parents=True, exist_ok=True)
-    handler = logging.handlers.RotatingFileHandler(
-        path / "webapp_app.log", maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+@app.before_request
+def _auth_gate():
+    # Secure-flag decided per-request from how this request actually arrived
+    # (direct TLS, or a reverse proxy terminating TLS in front of us) --
+    # correct for both plain-HTTP LAN use and a proxied/tunneled deployment,
+    # without a separate config toggle to keep in sync.
+    app.config["SESSION_COOKIE_SECURE"] = (
+        request.is_secure or request.headers.get("X-Forwarded-Proto", "") == "https"
     )
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
-    logging.getLogger().addHandler(handler)
+
+    if not app.config["RS_CONFIG"].get("auth", {}).get("enabled", False):
+        return None
+    if request.endpoint == "static":
+        return None
+
+    if request.method == "POST" and not auth.csrf_valid():
+        return jsonify(error="Invalid or missing CSRF token"), 403
+
+    if request.endpoint == "login_page":
+        return None
+
+    if not session.get("user"):
+        if request.path.startswith("/api/"):
+            return jsonify(error="Login required"), 401
+        return redirect(url_for("login_page", next=request.path))
+    return None
+
+
+def add_diagnostics_file_handler(logs_dir, filename: str = "webapp_app.log"):
+    """Rotating diagnostics log so failures are visible when running
+    headlessly with no attached console -- including under pythonw.exe,
+    where sys.stdout/stderr are literally None, not just redirected. Returns
+    the handler, or None if it couldn't be attached; callers should degrade
+    gracefully since this may run before config has even loaded."""
+    try:
+        path = Path(logs_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            path / filename, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        logging.getLogger().addHandler(handler)
+        return handler
+    except OSError:
+        return None
 
 
 def main():
     parser = argparse.ArgumentParser(description="RadioScribe web dashboard")
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--version", action="version", version=f"RadioScribe {get_version()}")
+    parser.add_argument("--create-user", metavar="USERNAME", help="Create a login account and exit (bootstrap the first account before turning auth.enabled on).")
+    parser.add_argument("--role", choices=("viewer", "editor"), default="editor", help="Role for --create-user (default: editor).")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+    if args.create_user:
+        import getpass
+        app_root = Path(args.config).resolve().parent
+        password = getpass.getpass(f"Password for {args.create_user!r}: ")
+        try:
+            auth.create_user(app_root, args.create_user, password, args.role)
+        except ValueError as exc:
+            print(f"Error: {exc}")
+            raise SystemExit(1)
+        print(f"Created {args.role} account {args.create_user!r}.")
+        raise SystemExit(0)
+
+    fallback_logs_dir = Path(__file__).parent / "logs"
+    bootstrap_handler = add_diagnostics_file_handler(fallback_logs_dir)
     log.info("RadioScribe %s starting up", get_version())
 
     try:
@@ -282,7 +721,13 @@ def main():
         log.exception("Failed to load config from %s -- cannot continue", args.config)
         raise SystemExit(1)
 
-    add_diagnostics_file_handler(application.config["RS_CONFIG"]["paths"]["logs_dir"])
+    real_logs_dir = Path(application.config["RS_CONFIG"]["paths"]["logs_dir"])
+    if bootstrap_handler is not None and real_logs_dir.resolve() != fallback_logs_dir.resolve():
+        logging.getLogger().removeHandler(bootstrap_handler)
+        bootstrap_handler.close()
+        add_diagnostics_file_handler(real_logs_dir)
+    elif bootstrap_handler is None:
+        add_diagnostics_file_handler(real_logs_dir)
 
     dash_cfg = application.config["RS_CONFIG"]["dashboard"]
     application.run(host=dash_cfg.get("host", "0.0.0.0"), port=dash_cfg.get("port", 8420), threaded=True)

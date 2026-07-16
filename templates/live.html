@@ -1,6 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Live Feed - RadioScribe{% endblock %}
 {% block content %}
+<div class="live-toolbar">
+  <button type="button" id="clear-live-view" class="secondary">Clear view</button>
+  <button type="button" id="sort-toggle" class="secondary"></button>
+</div>
 <div id="feed" class="feed" data-last-id="{{ last_id }}">
   {% for call in calls %}
     {% include "_call.html" %}
@@ -10,5 +14,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
+<script id="live-initial-data" type="application/json">{{ calls | tojson }}</script>
 <script>window.RS_MODE = 'live';</script>
 {% endblock %}

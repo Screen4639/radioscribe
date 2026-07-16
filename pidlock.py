@@ -69,3 +69,26 @@ def read_running_pid(path: Path) -> int | None:
         return pid
     path.unlink(missing_ok=True)  # stale -- process is gone
     return None
+
+
+def _no_restart_flag_path(db_dir: Path) -> Path:
+    return db_dir / "no_restart.flag"
+
+
+def set_no_restart_flag(db_dir: Path) -> None:
+    """Marks that the capture tool should not be relaunched on its next exit
+    -- set by the dashboard's "close dashboard, keep recording" shutdown
+    choice right before it exits itself, so a later manual close of the
+    capture tool (e.g. SDRTrunk) stops the whole live watcher too instead of
+    endlessly relaunching it with no dashboard left to stop it from."""
+    path = _no_restart_flag_path(db_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+
+def clear_no_restart_flag(db_dir: Path) -> None:
+    _no_restart_flag_path(db_dir).unlink(missing_ok=True)
+
+
+def has_no_restart_flag(db_dir: Path) -> bool:
+    return _no_restart_flag_path(db_dir).exists()
