@@ -143,3 +143,104 @@ main { max-width: 900px; margin: 0 auto; padding: 0.5rem 1rem 2rem; }
   .call-row { flex-direction: column; gap: 0.1rem; }
   .brand { font-size: 0.95rem; }
 }
+
+.scan-warning {
+  padding: 0.6rem 0.8rem;
+  margin: 0.75rem 0;
+  background: var(--bg-alt);
+  border-left: 3px solid var(--accent);
+  font-size: 0.9rem;
+  color: var(--text-dim);
+}
+
+.breadcrumb {
+  padding: 0.5rem 0.2rem;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+.folder-list {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  margin-bottom: 0.75rem;
+}
+
+.folder-row {
+  padding: 0.5rem 0.8rem;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.9rem;
+}
+.folder-row:last-child { border-bottom: none; }
+.folder-row:hover { background: var(--bg-alt); color: var(--accent); }
+.folder-row.folder-up { color: var(--text-dim); }
+
+.scan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.scan-actions button {
+  background: var(--bg-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.scan-actions button:hover:not(:disabled) { border-color: var(--accent); }
+.scan-actions button:disabled { opacity: 0.4; cursor: default; }
+
+.scan-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+  margin-bottom: 0.75rem;
+}
+
+.scan-status {
+  font-size: 0.9rem;
+  margin-bottom: 0.5rem;
+  min-height: 1.2rem;
+}
+
+.scan-output {
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.6rem 0.8rem;
+  font-size: 0.8rem;
+  max-height: 240px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+button.danger {
+  border-color: #da3633;
+  color: #da3633;
+}
+button.danger:hover:not(:disabled) { background: #da363320; }
+
+.danger-zone {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.danger-note {
+  font-size: 0.8rem;
+  color: var(--text-dim);
+}

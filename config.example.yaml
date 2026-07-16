@@ -6,13 +6,14 @@
 # Works unchanged on Windows and Linux -- use forward slashes even on Windows.
 
 paths:
-  recordings_dir: "C:/SDRTrunk/recordings"   # folder SDRTrunk writes per-call .mp3 files into
+  recordings_dir: "C:/SDRTrunk/recordings"   # folder your capture tool writes per-call audio files into
   logs_dir: "./logs"                          # daily human-readable transcript logs
   db_path: "./data/radioscribe.db"            # SQLite store shared by the pipeline and dashboard
   whisper_model_dir: "./models"               # faster-whisper model cache (created on first run)
 
-sdrtrunk:
-  auto_launch: false              # if true, RadioScribe launches SDRTrunk on startup
+capture:
+  plugin: sdrtrunk                # which capture tool's filenames to parse -- see plugins/ (sdrtrunk, dsd-fme [not yet implemented])
+  auto_launch: false              # if true, RadioScribe launches the capture tool executable below on startup
   executable: "C:/SDRTrunk/SDRTrunk.exe"
   arguments: []
   restart_on_exit: true           # relaunch automatically if the process exits/crashes

@@ -3,9 +3,9 @@
 # runs a supervisor script (run_radioscribe.ps1 / run_webapp.ps1) that
 # restarts its process if it ever exits, so a crash recovers on its own.
 #
-# SDRTrunk itself is not registered here -- if you set sdrtrunk.auto_launch:
-# true and the correct executable path in config.yaml, radioscribe.py already
-# launches and restarts SDRTrunk itself (see SDRTrunkLauncher).
+# The capture tool (e.g. SDRTrunk) itself is not registered here -- if you set
+# capture.auto_launch: true and the correct executable path in config.yaml,
+# radioscribe.py already launches and restarts it itself (see ProcessLauncher).
 #
 # Run this once, normally: powershell -ExecutionPolicy Bypass -File scripts\install_autostart.ps1
 
@@ -27,7 +27,7 @@ $settings = New-ScheduledTaskSettingsSet `
 
 try {
     Register-ScheduledTask -TaskName "RadioScribe Pipeline" -Action $action1 -Trigger $trigger -Settings $settings `
-        -Description "Watches SDRTrunk recordings and transcribes calls (RadioScribe)." -Force -ErrorAction Stop | Out-Null
+        -Description "Watches capture-tool recordings and transcribes calls (RadioScribe)." -Force -ErrorAction Stop | Out-Null
 
     Register-ScheduledTask -TaskName "RadioScribe Dashboard" -Action $action2 -Trigger $trigger -Settings $settings `
         -Description "Local web dashboard for RadioScribe." -Force -ErrorAction Stop | Out-Null

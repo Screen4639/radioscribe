@@ -7,13 +7,21 @@ process (`python webapp.py`) alongside the transcription pipeline.
 import argparse
 import logging
 import logging.handlers
+import re
 import sqlite3
+import string
 from pathlib import Path
 
 from flask import Flask, g, jsonify, render_template, request
 
+import configedit
+import livecontrol
 import logstore
+import pidlock
+import scanjobs
 from rsconfig import get_version, load_config
+
+DAILY_LOG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.log$")
 
 log = logging.getLogger("radioscribe.webapp")
 app = Flask(__name__)
@@ -106,8 +114,144 @@ def api_history():
     return jsonify(calls=display, total=total, page_size=page_size)
 
 
+def _db_dir() -> Path:
+    return Path(app.config["RS_CONFIG"]["paths"]["db_path"]).parent
+
+
+def _logs_dir() -> Path:
+    return Path(app.config["RS_CONFIG"]["paths"]["logs_dir"])
+
+
+def _enumerate_drives() -> list:
+    drives = []
+    for letter in string.ascii_uppercase:
+        drive = f"{letter}:\\"
+        if Path(drive).exists():
+            drives.append({"name": drive, "path": drive})
+    return drives
+
+
+@app.route("/scan")
+def scan_page():
+    return render_template("scan.html")
+
+
+@app.route("/api/browse")
+def api_browse():
+    raw_path = request.args.get("path")
+    recordings_parent = Path(app.config["RS_CONFIG"]["paths"]["recordings_dir"]).parent
+
+    if raw_path == "__drives__" or (not raw_path and not recordings_parent.exists()):
+        return jsonify(path="This PC", parent=None, folders=_enumerate_drives(), is_drive_list=True)
+
+    target = Path(raw_path) if raw_path else recordings_parent
+
+    try:
+        if not target.is_dir():
+            return jsonify(error=f"Not a folder: {target}"), 400
+        entries = sorted((p for p in target.iterdir() if p.is_dir()), key=lambda p: p.name.lower())
+    except PermissionError:
+        return jsonify(error=f"Permission denied: {target}"), 403
+    except OSError as exc:
+        return jsonify(error=str(exc)), 400
+
+    parent = target.parent
+    # At a drive root, Path("C:\\").parent == Path("C:\\") -- navigating "up" from
+    # a drive root lists drives instead of looping on the same path.
+    parent_value = "__drives__" if parent == target else str(parent)
+
+    return jsonify(
+        path=str(target),
+        parent=parent_value,
+        folders=[{"name": p.name, "path": str(p)} for p in entries],
+        is_drive_list=False,
+    )
+
+
+@app.route("/api/scan", methods=["POST"])
+def api_scan_start():
+    body = request.get_json(force=True, silent=True) or {}
+    path = body.get("path")
+    if not path or not Path(path).is_dir():
+        return jsonify(error="Not a valid folder"), 400
+
+    db_dir = _db_dir()
+    running = pidlock.read_running_pid(db_dir / "live.pid")
+    if running:
+        return jsonify(error=f"The live watcher (PID {running}) is running -- stop it before scanning."), 409
+
+    started, message = scanjobs.start_scan(
+        app.config["RS_CONFIG_PATH"], Path(path), bool(body.get("no_stability_check")), db_dir, _logs_dir()
+    )
+    if not started:
+        return jsonify(error=message), 409
+    return jsonify(message=message)
+
+
+@app.route("/api/scan/status")
+def api_scan_status():
+    db_dir = _db_dir()
+    status = scanjobs.get_status(db_dir, _logs_dir())
+    status["live_watcher_running"] = bool(pidlock.read_running_pid(db_dir / "live.pid"))
+    return jsonify(status)
+
+
+@app.route("/api/scan/cancel", methods=["POST"])
+def api_scan_cancel():
+    return jsonify(cancelled=scanjobs.cancel_scan(_db_dir()))
+
+
+@app.route("/api/set-live-folder", methods=["POST"])
+def api_set_live_folder():
+    body = request.get_json(force=True, silent=True) or {}
+    path = body.get("path")
+    if not path or not Path(path).is_dir():
+        return jsonify(error="Not a valid folder"), 400
+
+    try:
+        configedit.set_recordings_dir(app.config["RS_CONFIG_PATH"], path)
+    except (OSError, ValueError) as exc:
+        return jsonify(error=str(exc)), 500
+
+    return jsonify(message="recordings_dir updated. Restart radioscribe.py for this to take effect.")
+
+
+@app.route("/api/restart-live", methods=["POST"])
+def api_restart_live():
+    ok, message = livecontrol.restart_live(app.config["RS_CONFIG_PATH"], _db_dir(), _logs_dir())
+    if not ok:
+        return jsonify(error=message), 409
+    return jsonify(message=message)
+
+
+@app.route("/api/stop-live", methods=["POST"])
+def api_stop_live():
+    ok, message = livecontrol.stop_live(_db_dir())
+    if not ok:
+        return jsonify(error=message), 409
+    return jsonify(message=message)
+
+
+@app.route("/api/clear-history", methods=["POST"])
+def api_clear_history():
+    body = request.get_json(force=True, silent=True) or {}
+    if not body.get("confirm"):
+        return jsonify(error="Confirmation required"), 400
+
+    deleted = logstore.clear_all_calls(get_conn())
+
+    removed_logs = 0
+    for f in _logs_dir().glob("*.log"):
+        if DAILY_LOG_RE.match(f.name):
+            f.unlink()
+            removed_logs += 1
+
+    return jsonify(message=f"Cleared {deleted} call(s) and {removed_logs} daily log file(s).")
+
+
 def create_app(config_path: str = "config.yaml") -> Flask:
     app.config["RS_CONFIG"] = load_config(config_path)
+    app.config["RS_CONFIG_PATH"] = str(Path(config_path).resolve())
     return app
 
 
@@ -141,7 +285,7 @@ def main():
     add_diagnostics_file_handler(application.config["RS_CONFIG"]["paths"]["logs_dir"])
 
     dash_cfg = application.config["RS_CONFIG"]["dashboard"]
-    application.run(host=dash_cfg.get("host", "0.0.0.0"), port=dash_cfg.get("port", 8420))
+    application.run(host=dash_cfg.get("host", "0.0.0.0"), port=dash_cfg.get("port", 8420), threaded=True)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,11 @@
   <span id="p-status"></span>
   <button type="button" id="p-next" disabled>Older &rarr;</button>
 </div>
+
+<div class="danger-zone">
+  <button type="button" id="clear-all-history" class="danger">Clear all call history</button>
+  <span class="danger-note">Permanently deletes every logged call (database + daily text logs). Cannot be undone.</span>
+</div>
 {% endblock %}
 {% block scripts %}
 <script>window.RS_MODE = 'history';</script>

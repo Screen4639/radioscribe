@@ -57,6 +57,18 @@ def insert_call(conn: sqlite3.Connection, record: dict) -> int | None:
     return cur.lastrowid if cur.rowcount else None
 
 
+def clear_all_calls(conn: sqlite3.Connection) -> int:
+    """Delete every logged call. Irreversible -- callers must confirm with
+    the user before calling this. Returns the number of rows deleted.
+
+    Doesn't VACUUM afterward -- that needs an exclusive lock and could block
+    for a while (or fail) if the live watcher is concurrently writing;
+    reclaiming disk space isn't worth that risk here."""
+    cur = conn.execute("DELETE FROM calls")
+    conn.commit()
+    return cur.rowcount
+
+
 def known_audio_files(conn: sqlite3.Connection) -> set:
     rows = conn.execute("SELECT audio_file FROM calls").fetchall()
     return {row["audio_file"] for row in rows}

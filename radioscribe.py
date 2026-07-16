@@ -1,77 +1,34 @@
-"""RadioScribe: watches an SDRTrunk recordings folder, transcribes each call
-with faster-whisper, and writes a searchable, human-readable log.
+"""RadioScribe: watches a capture-tool recordings folder, transcribes each
+call with faster-whisper, and writes a searchable, human-readable log.
 
 Run alongside webapp.py (which reads the same SQLite database) to get the
-live web dashboard.
+live web dashboard. Which capture tool's filename convention is understood
+is selected via config.yaml's `capture.plugin` (see plugins/).
 """
 
 import argparse
 import logging
 import logging.handlers
-import re
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
 from pathlib import Path
 
 from faster_whisper import WhisperModel
 
 import logstore
 import notifier
+import pidlock
+import plugins
+from plugins.base import CapturePlugin
 from rsconfig import get_version, load_config
 
 log = logging.getLogger("radioscribe")
 
-# SDRTrunk's default per-call filename, e.g.:
-#   20260713_213027Ohio_MARCS-IP_Statewide_TO_52730_FROM_9257928.mp3
-# Patched talkgroups get a "P" prefix and may carry a bracketed patched-to id
-# (TO_P51723_[51730]), the FROM radio id is sometimes absent, and SDRTrunk
-# appends _V2/_V3 to avoid filename collisions -- all seen in real recordings.
-FILENAME_PREFIX_RE = re.compile(r"^(?P<date>\d{8})_(?P<time>\d{6})")
-TALKGROUP_TAIL_RE = re.compile(
-    r"^P?(?P<talkgroup>\d+)(?:_\[(?P<patch_target>\d+)\])?"
-    r"(?:_FROM_(?P<radio>\d+))?(?:_V\d+)?$",
-    re.IGNORECASE,
-)
-
 POLL_INTERVAL_SECONDS = 2
 FILE_STABLE_SECONDS = 2  # a file must not change size for this long before we read it
-
-
-def parse_filename(name: str) -> dict | None:
-    if not name.lower().endswith(".mp3"):
-        return None
-    body = name[:-4]
-
-    prefix_match = FILENAME_PREFIX_RE.match(body)
-    if not prefix_match:
-        return None
-    rest = body[prefix_match.end():]
-
-    to_idx = rest.rfind("_TO_")
-    if to_idx == -1:
-        return None
-    system = rest[:to_idx].strip("_") or None
-    tail = rest[to_idx + len("_TO_"):]
-
-    tail_match = TALKGROUP_TAIL_RE.match(tail)
-    if not tail_match:
-        return None
-
-    ts = datetime.strptime(prefix_match.group("date") + prefix_match.group("time"), "%Y%m%d%H%M%S")
-    # Prefer the bracketed "patched to" id -- it's the talkgroup a user is
-    # likely to have actually named, since patch ids are often ephemeral.
-    talkgroup_id = tail_match.group("patch_target") or tail_match.group("talkgroup")
-
-    return {
-        "ts": ts,
-        "system_name": system,
-        "talkgroup_id": talkgroup_id,
-        "radio_id": tail_match.group("radio"),
-    }
 
 
 def is_hallucination(transcript: str, phrases: list) -> bool:
@@ -150,7 +107,11 @@ class LogWriter:
         self.last_talkgroup = row["talkgroup_id"]
 
 
-class SDRTrunkLauncher:
+class ProcessLauncher:
+    """Generic subprocess launcher/restart-on-exit for whatever capture tool
+    config.yaml's `capture.executable` points at (SDRTrunk today; nothing
+    here is SDRTrunk-specific)."""
+
     def __init__(self, cfg: dict):
         self.cfg = cfg
         self._stop = threading.Event()
@@ -167,54 +128,65 @@ class SDRTrunkLauncher:
 
     def _run_loop(self):
         while not self._stop.is_set():
-            log.info("Launching SDRTrunk: %s", self.cfg["executable"])
+            log.info("Launching capture tool: %s", self.cfg["executable"])
             try:
                 proc = subprocess.Popen([self.cfg["executable"], *self.cfg.get("arguments", [])])
                 proc.wait()
-                log.warning("SDRTrunk exited with code %s", proc.returncode)
+                log.warning("Capture tool exited with code %s", proc.returncode)
             except OSError as exc:
-                log.error("Failed to launch SDRTrunk: %s", exc)
+                log.error("Failed to launch capture tool: %s", exc)
 
             if not self.cfg.get("restart_on_exit") or self._stop.is_set():
                 return
             time.sleep(self.cfg.get("restart_delay_seconds", 5))
 
 
-def process_file(path: Path, model, conn, log_writer: LogWriter, cfg: dict) -> None:
-    parsed = parse_filename(path.name)
+def process_file(
+    path: Path,
+    model,
+    conn,
+    log_writer: LogWriter,
+    cfg: dict,
+    plugin: CapturePlugin,
+    check_stability: bool = True,
+) -> str:
+    """Transcribe and log one call. Returns a status string ("transcribed",
+    "duplicate", "unrecognized", "empty", "hallucination", "error") -- used
+    by run_batch() to report a summary; live mode just logs as it goes."""
+    parsed = plugin.parse_filename(path.name)
     if parsed is None:
         log.warning("Skipping file with unrecognized name: %s", path.name)
-        return
+        return "unrecognized"
 
-    if not wait_for_stable_file(path):
-        return
+    if check_stability and not wait_for_stable_file(path):
+        return "error"
 
     try:
         transcript = transcribe(model, str(path), cfg["whisper"])
     except Exception:
         log.exception("Transcription failed for %s", path.name)
-        return
+        return "error"
 
     if not transcript:
-        return
+        return "empty"
     if is_hallucination(transcript, cfg["logging"]["hallucination_phrases"]):
-        return
+        return "hallucination"
 
-    talkgroup_id = parsed["talkgroup_id"]
+    talkgroup_id = parsed.talkgroup_id
     try:
         talkgroup_name = cfg["logging"]["talkgroups"].get(int(talkgroup_id), talkgroup_id) if talkgroup_id else "Unknown"
     except (TypeError, ValueError):
         talkgroup_name = talkgroup_id
 
     row = {
-        "ts": parsed["ts"].isoformat(),
-        "epoch": parsed["ts"].timestamp(),
-        "call_date": parsed["ts"].strftime("%Y-%m-%d"),
-        "call_time": parsed["ts"].strftime("%H:%M:%S"),
-        "system_name": parsed["system_name"],
+        "ts": parsed.ts.isoformat(),
+        "epoch": parsed.ts.timestamp(),
+        "call_date": parsed.ts.strftime("%Y-%m-%d"),
+        "call_time": parsed.ts.strftime("%H:%M:%S"),
+        "system_name": parsed.system_name,
         "talkgroup_id": talkgroup_id,
         "talkgroup_name": str(talkgroup_name),
-        "radio_id": parsed["radio_id"],
+        "radio_id": parsed.radio_id,
         "transcript": transcript,
         "audio_file": path.name,
     }
@@ -223,9 +195,9 @@ def process_file(path: Path, model, conn, log_writer: LogWriter, cfg: dict) -> N
         row_id = logstore.insert_call(conn, row)
     except sqlite3.Error:
         log.exception("Database write failed for %s -- call will be retried if the file reappears", path.name)
-        return
+        return "error"
     if row_id is None:
-        return  # already processed (e.g. reprocessed after a restart)
+        return "duplicate"  # already processed (e.g. reprocessed after a restart)
 
     log.info("[%s] %s: %s", row["call_time"], row["talkgroup_name"], transcript)
 
@@ -238,6 +210,8 @@ def process_file(path: Path, model, conn, log_writer: LogWriter, cfg: dict) -> N
         notifier.maybe_notify(cfg["notifications"], row["talkgroup_name"], talkgroup_id, transcript)
     except Exception:
         log.exception("Notification dispatch failed for %s", path.name)
+
+    return "transcribed"
 
 
 def wait_for_recordings_dir(recordings_dir: Path, retry_seconds: int = 10) -> None:
@@ -259,28 +233,31 @@ def wait_for_recordings_dir(recordings_dir: Path, retry_seconds: int = 10) -> No
             time.sleep(retry_seconds)
 
 
-def watch_recordings(cfg: dict) -> None:
-    recordings_dir = Path(cfg["paths"]["recordings_dir"])
-    wait_for_recordings_dir(recordings_dir)
-
-    conn = logstore.connect(cfg["paths"]["db_path"])
-    log_writer = LogWriter(cfg["paths"]["logs_dir"], cfg["logging"], conn)
-
+def load_whisper_model(cfg: dict) -> WhisperModel:
     log.info("Loading faster-whisper model '%s' (%s/%s)...",
               cfg["whisper"]["model"], cfg["whisper"]["device"], cfg["whisper"]["compute_type"])
-    model = WhisperModel(
+    return WhisperModel(
         cfg["whisper"]["model"],
         device=cfg["whisper"]["device"],
         compute_type=cfg["whisper"]["compute_type"],
         download_root=cfg["paths"]["whisper_model_dir"],
     )
 
+
+def watch_recordings(cfg: dict, plugin: CapturePlugin) -> None:
+    recordings_dir = Path(cfg["paths"]["recordings_dir"])
+    wait_for_recordings_dir(recordings_dir)
+
+    conn = logstore.connect(cfg["paths"]["db_path"])
+    log_writer = LogWriter(cfg["paths"]["logs_dir"], cfg["logging"], conn)
+    model = load_whisper_model(cfg)
+
     seen = logstore.known_audio_files(conn)
-    log.info("Watching %s for new recordings...", recordings_dir)
+    log.info("Watching %s for new recordings (%s)...", recordings_dir, plugin.name)
 
     while True:
         try:
-            current = {p.name: p for p in recordings_dir.glob("*.mp3")}
+            current = {p.name: p for p in recordings_dir.glob(plugin.file_glob)}
         except OSError as exc:
             log.error("Could not list recordings folder: %s", exc)
             time.sleep(POLL_INTERVAL_SECONDS)
@@ -291,11 +268,40 @@ def watch_recordings(cfg: dict) -> None:
                 continue
             seen.add(name)
             try:
-                process_file(path, model, conn, log_writer, cfg)
+                process_file(path, model, conn, log_writer, cfg, plugin, check_stability=True)
             except Exception:
                 log.exception("Unexpected error processing %s -- continuing to watch for new calls", name)
 
         time.sleep(POLL_INTERVAL_SECONDS)
+
+
+def run_batch(cfg: dict, plugin: CapturePlugin, batch_dir: Path, check_stability: bool) -> None:
+    """Process every not-yet-seen file in batch_dir once, then return (no
+    infinite polling loop). Used for catching up on a backlog of previously
+    recorded audio."""
+    if not batch_dir.is_dir():
+        log.error("Batch directory does not exist: %s", batch_dir)
+        sys.exit(1)
+
+    conn = logstore.connect(cfg["paths"]["db_path"])
+    log_writer = LogWriter(cfg["paths"]["logs_dir"], cfg["logging"], conn)
+    model = load_whisper_model(cfg)
+
+    seen = logstore.known_audio_files(conn)
+    files = sorted(p for p in batch_dir.glob(plugin.file_glob) if p.name not in seen)
+    log.info("Batch mode: %d file(s) to process in %s (%s)", len(files), batch_dir, plugin.name)
+
+    counts: dict[str, int] = {}
+    for path in files:
+        try:
+            status = process_file(path, model, conn, log_writer, cfg, plugin, check_stability=check_stability)
+        except Exception:
+            log.exception("Unexpected error processing %s", path.name)
+            status = "error"
+        counts[status] = counts.get(status, 0) + 1
+
+    summary = ", ".join(f"{n} {status}" for status, n in sorted(counts.items())) or "nothing to do"
+    log.info("Batch complete: %d file(s) found, %s", len(files), summary)
 
 
 def add_diagnostics_file_handler(logs_dir: str) -> None:
@@ -315,6 +321,19 @@ def main():
     parser = argparse.ArgumentParser(description="RadioScribe transcription pipeline")
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--version", action="version", version=f"RadioScribe {get_version()}")
+    parser.add_argument(
+        "--batch", action="store_true",
+        help="Process a folder of previously recorded audio once, then exit, instead of watching live.",
+    )
+    parser.add_argument(
+        "--batch-dir", default=None,
+        help="Folder to process in --batch mode (default: paths.recordings_dir from config.yaml).",
+    )
+    parser.add_argument(
+        "--no-stability-check", action="store_true",
+        help="Skip waiting for each file's size to stabilize before reading it. Only safe if --batch-dir "
+             "is a genuinely static archive, not a folder a capture tool might still be writing to.",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -328,11 +347,60 @@ def main():
 
     add_diagnostics_file_handler(cfg["paths"]["logs_dir"])
 
-    launcher = SDRTrunkLauncher(cfg["sdrtrunk"])
+    try:
+        plugin_cls = plugins.get_plugin(cfg["capture"]["plugin"])
+    except ValueError:
+        log.exception("Invalid capture.plugin in config")
+        sys.exit(1)
+    plugin = plugin_cls(cfg["capture"])
+    if not plugin.implemented:
+        log.error("capture.plugin '%s' is not implemented yet -- see plugins/%s.py", plugin.name, plugin.name.replace("-", ""))
+        sys.exit(1)
+
+    # The live watcher and a batch scan must never run at the same time --
+    # both would load a separate whisper model and compete for the same CPU
+    # cores. Enforced here (not just in whatever triggers a scan) so it holds
+    # whether batch mode is started from the dashboard, the CLI, or a script.
+    db_dir = Path(cfg["paths"]["db_path"]).parent
+    live_pid_path = db_dir / "live.pid"
+    batch_pid_path = db_dir / "batch.pid"
+
+    if args.batch:
+        running = pidlock.read_running_pid(live_pid_path)
+        if running:
+            log.error("The live watcher (PID %d) is running -- stop it before scanning; "
+                      "only one can run at a time", running)
+            sys.exit(1)
+        running = pidlock.read_running_pid(batch_pid_path)
+        if running:
+            log.error("A batch scan (PID %d) is already running", running)
+            sys.exit(1)
+
+        batch_dir = Path(args.batch_dir) if args.batch_dir else Path(cfg["paths"]["recordings_dir"])
+        pidlock.write_pid(batch_pid_path)
+        try:
+            run_batch(cfg, plugin, batch_dir, check_stability=not args.no_stability_check)
+        finally:
+            pidlock.remove_pid(batch_pid_path)
+        sys.exit(0)
+
+    running = pidlock.read_running_pid(batch_pid_path)
+    if running:
+        log.error("A batch scan (PID %d) is running -- wait for it to finish before "
+                  "starting live watching; only one can run at a time", running)
+        sys.exit(1)
+    running = pidlock.read_running_pid(live_pid_path)
+    if running:
+        log.error("RadioScribe is already running (PID %d) -- not starting a second live watcher "
+                  "(it would launch a second capture-tool instance too)", running)
+        sys.exit(1)
+
+    launcher = ProcessLauncher(cfg["capture"])
     launcher.start()
 
+    pidlock.write_pid(live_pid_path)
     try:
-        watch_recordings(cfg)
+        watch_recordings(cfg, plugin)
     except KeyboardInterrupt:
         log.info("Shutting down.")
         launcher.stop()
@@ -341,6 +409,8 @@ def main():
         log.exception("Fatal error -- exiting so the process supervisor can restart")
         launcher.stop()
         sys.exit(1)
+    finally:
+        pidlock.remove_pid(live_pid_path)
 
 
 if __name__ == "__main__":

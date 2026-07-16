@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Scan - RadioScribe{% endblock %}
+{% block content %}
+<div class="scan-warning">Only one of the live watcher or a scan can run at a time -- they'd otherwise compete for the same CPU. Stop the live watcher before scanning.</div>
+
+<div class="breadcrumb" id="breadcrumb"></div>
+<div class="folder-list" id="folder-list"></div>
+
+<div class="scan-actions">
+  <button type="button" id="scan-start" disabled>Scan this folder</button>
+  <button type="button" id="scan-set-live" disabled>Set as live folder</button>
+  <button type="button" id="scan-cancel" style="display:none;">Cancel scan</button>
+</div>
+
+<div class="scan-actions">
+  <button type="button" id="stop-live" class="danger">Stop live watcher</button>
+  <button type="button" id="restart-live" class="danger">Restart live watcher</button>
+</div>
+<label class="scan-checkbox">
+  <input type="checkbox" id="scan-no-stability">
+  Skip file-stability check (only safe for a genuinely static archive)
+</label>
+
+<div class="scan-status" id="scan-status"></div>
+<pre class="scan-output" id="scan-output"></pre>
+{% endblock %}
+{% block scripts %}
+<script>window.RS_MODE = 'scan';</script>
+{% endblock %}

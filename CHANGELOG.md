@@ -5,6 +5,110 @@ All notable changes to this project are documented here. Versioning follows
 config/log-format changes bump MAJOR, new features bump MINOR, fixes bump
 PATCH.
 
+## [2.3.0] - 2026-07-15
+
+### Added
+
+- Dashboard "Stop live watcher" button (Scan page): stops the live watcher
+  and its capture tool and leaves them stopped, unlike Restart. Addresses
+  `capture.restart_on_exit: true` relaunching SDRTrunk ~5s after you close
+  it yourself -- RadioScribe can't distinguish an intentional close from a
+  crash, so without this there was no way to close SDRTrunk and have it
+  stay closed short of killing radioscribe.py from Task Manager.
+
+## [2.2.0] - 2026-07-15
+
+### Added
+
+- Double-click launcher (`RadioScribe.bat`) for starting the pipeline and
+  dashboard without opening a terminal, plus a one-time
+  `scripts/create_desktop_shortcut.ps1` helper. Safe to double-click if
+  already running -- radioscribe.py now refuses a second live-mode instance
+  of itself (previously only live-vs-batch was guarded), so a repeat launch
+  can't accidentally start a second capture-tool instance.
+- Dashboard "Restart live watcher" button (Scan page): stops the current
+  live watcher and its capture tool, then relaunches both. Uses `taskkill
+  /F /T` on Windows to kill the *entire* process tree rooted at the
+  watcher -- confirmed empirically that a plain kill of just the watcher (or
+  just its immediate capture-tool child) leaves further descendants (e.g.
+  SDRTrunk's actual java.exe, launched via a cmd.exe `.bat` wrapper) running
+  orphaned, which would double-launch the capture tool on the next start.
+- "Clear all call history" (History page): deletes every row from the calls
+  database and every daily transcript log file, gated behind a confirmation
+  dialog and a `confirm: true` request body. Diagnostics/supervisor logs are
+  never touched (matched by filename pattern, not a blanket glob).
+
+## [2.1.0] - 2026-07-15
+
+### Added
+
+- Dashboard Scan page (`/scan`): browse folders on the machine running
+  `webapp.py`, trigger a batch scan against any folder without the CLI, and
+  set a folder as the new `recordings_dir` (comment-preserving edit to
+  `config.yaml`, takes effect on the next `radioscribe.py` restart -- no
+  live hot-reload of the running watcher).
+- True mutual exclusion between the live watcher and a batch scan, enforced
+  in `radioscribe.py`'s `main()` itself (`pidlock.py`, PID files) so it
+  holds regardless of whether a conflicting process was started from the
+  CLI, a script, or the dashboard. Starting either while the other is
+  running fails fast with a clear error instead of both processes competing
+  for the same CPU cores.
+- Scan status survives a `webapp.py` restart mid-scan (derived from a PID
+  file on disk, not in-memory state) and can be cancelled from the
+  dashboard.
+
+### Fixed
+
+- `os.kill(pid, 0)` does not reliably check a *different* process's
+  liveness on Windows (confirmed empirically: raises `OSError` even for a
+  genuinely alive PID) -- only self-checks worked, which would have made
+  the mutual-exclusion feature above delete live PID files out from under
+  running processes. `pidlock.py` uses `OpenProcess`/`GetExitCodeProcess`
+  on Windows instead (with a plain `os.kill(pid, 0)` fallback on POSIX,
+  where it does work correctly for arbitrary PIDs).
+
+## [2.0.0] - 2026-07-15
+
+### Added
+
+- Capture-plugin architecture (`plugins/`): which capture/decode tool's
+  filename convention is understood is now a plugin selected via
+  `capture.plugin`, instead of being hardcoded to SDRTrunk. `SDRTrunkPlugin`
+  moves the existing (real-world-verified) filename parsing over unchanged.
+  `DSDFMEPlugin` ships as an explicit placeholder that fails fast at startup
+  with a clear message rather than guessing at an unverified format.
+- Batch mode (`--batch [--batch-dir PATH]`): process a folder of previously
+  recorded audio once and exit, instead of watching live -- for catching up
+  on a backlog after downtime or transcribing an existing archive. Writes to
+  the same logs/database as live mode, skips already-processed files, and
+  logs a summary. Still runs the file-stability safety check by default
+  (`--no-stability-check` to opt out) since the batch folder may be the same
+  one a capture tool is still actively writing to.
+
+### Changed
+
+- **Breaking**: the `sdrtrunk:` config section is renamed to `capture:` and
+  gains a `plugin: sdrtrunk` key. A compatibility shim in `rsconfig.py`
+  reads an old-style `sdrtrunk:` section automatically (with a warning) so
+  an existing deployment doesn't crash-loop at boot on upgrade, but
+  `config.yaml` should be migrated -- see README's "Upgrading from v1.x".
+- `SDRTrunkLauncher` renamed to `ProcessLauncher` (it was already fully
+  generic internally) and its log messages no longer name SDRTrunk
+  specifically.
+
+### Known limitations (tracked for future releases)
+
+- DSD-FME plugin is a placeholder only -- needs real sample filenames to
+  implement for real.
+- No capture-tool hang detection (only exit/crash triggers a relaunch).
+- No remote access (WireGuard / hotspot) yet.
+- No Rdio Scanner audio-playback integration yet.
+- No GPS tagging for mobile/vehicle deployments yet.
+- Single-site only; no config-swap-and-restart for multi-site roaming yet.
+- No native audio recording/segmentation (an undecided longer-term idea) --
+  RadioScribe still depends entirely on an external capture tool's file
+  output.
+
 ## [1.0.0] - 2026-07-15
 
 Initial launch.
