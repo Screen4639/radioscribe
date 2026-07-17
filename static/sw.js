@@ -1,7 +1,13 @@
 // Minimal service worker: caches the static app shell so the dashboard is
 // installable as a PWA. The live feed and history data are always fetched
 // fresh from the network -- this does not provide offline transcripts.
-const CACHE = "radioscribe-shell-v1";
+// The placeholder token below in CACHE's value is substituted with the
+// running app's VERSION by the dedicated /static/sw.js route in webapp.py
+// (not served as a plain static file) -- ties the shell cache's lifetime to
+// a release, so upgrading RadioScribe automatically busts old cached
+// app.js/style.css instead of requiring users to manually clear site data
+// to see a UI update.
+const CACHE = "radioscribe-shell-__CACHE_VERSION__";
 const SHELL = ["/static/style.css", "/static/app.js", "/static/manifest.json"];
 
 self.addEventListener("install", function (event) {

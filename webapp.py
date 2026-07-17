@@ -19,7 +19,7 @@ from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 
-from flask import Flask, g, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, Response, g, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
 
 import auth
 import changelog
@@ -44,6 +44,21 @@ app = Flask(__name__)
 def handle_db_error(exc):
     log.exception("Database error handling %s", request.path)
     return jsonify(error="database temporarily unavailable"), 503
+
+
+@app.route("/static/sw.js")
+def service_worker():
+    """Overrides Flask's generic static handler for this one file so the
+    shell cache name can be tied to the running VERSION -- without this, the
+    service worker's cache name never changes between releases, so once a
+    browser caches app.js/style.css it keeps serving that exact copy forever,
+    even after the server has a newer version (confirmed: this is why a UI
+    update can appear to "not load" for an existing visitor)."""
+    path = Path(__file__).resolve().parent / "static" / "sw.js"
+    body = path.read_text(encoding="utf-8").replace("__CACHE_VERSION__", get_version())
+    resp = Response(body, mimetype="application/javascript")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
 
 
 def get_conn():
