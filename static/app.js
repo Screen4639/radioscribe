@@ -876,44 +876,68 @@
 
   function initVersionBadge() {
     var badge = document.getElementById("version-badge");
-    var popover = document.getElementById("version-popover");
-    var content = document.getElementById("version-popover-content");
+    var dot = document.getElementById("version-update-dot");
+    var overlay = document.getElementById("version-modal-overlay");
+    var body = document.getElementById("version-modal-body");
+    var closeBtn = document.getElementById("version-modal-close");
     if (!badge) return;
-    var checked = false;
 
-    function check() {
-      content.textContent = "Checking for updates...";
-      fetch("/api/version-check")
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-          if (!data.checked) {
-            content.textContent = "v" + data.current + " -- couldn't check for updates (offline?).";
-            return;
-          }
-          if (data.up_to_date) {
-            content.textContent = "v" + data.current + " -- up to date.";
-          } else {
-            content.innerHTML = "v" + data.current + " -- update available: v" + data.latest +
-              ' (<a href="' + data.repo_url + '" target="_blank" rel="noopener">view on GitHub</a>)';
-          }
-        })
-        .catch(function () { content.textContent = "Couldn't check for updates."; });
+    var data = null;
+    var loading = false;
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, function (c) {
+        return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+      });
     }
 
-    badge.addEventListener("click", function (e) {
-      e.stopPropagation();
-      var opening = popover.hidden;
-      popover.hidden = !opening;
-      if (opening && !checked) {
-        checked = true;
-        check();
+    function renderModal() {
+      if (!data) {
+        body.textContent = loading ? "Loading version history..." : "Couldn't load version history.";
+        return;
       }
-    });
+      var banner = "";
+      if (!data.up_to_date) {
+        banner = '<p class="version-update-banner">Update available: v' + escapeHtml(data.latest) +
+          ' -- <a href="' + data.repo_url + '" target="_blank" rel="noopener">view on GitHub</a></p>';
+      } else if (!data.checked_remote) {
+        banner = '<p class="version-update-banner version-offline-note">' +
+          "Couldn't check for newer releases (offline?) -- showing installed version history.</p>";
+      }
+      var rows = data.entries.map(function (e) {
+        return '<tr class="' + (e.current ? "version-row-current" : "") + '">' +
+          "<td>" + escapeHtml(e.version) + (e.current ? ' <span class="version-current-tag">current</span>' : "") + "</td>" +
+          "<td>" + escapeHtml(e.date) + "</td>" +
+          "<td>" + e.body_html + "</td>" +
+          "</tr>";
+      }).join("");
+      body.innerHTML = banner +
+        '<table class="version-table"><thead><tr><th>Version</th><th>Date</th><th>Release Notes</th></tr></thead>' +
+        "<tbody>" + rows + "</tbody></table>";
+    }
 
-    document.addEventListener("click", function (e) {
-      if (!popover.hidden && !popover.contains(e.target) && e.target !== badge) {
-        popover.hidden = true;
-      }
+    function load() {
+      if (data || loading) return;
+      loading = true;
+      fetch("/api/version-history")
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          data = d;
+          loading = false;
+          dot.hidden = d.up_to_date;
+          renderModal();
+        })
+        .catch(function () { loading = false; renderModal(); });
+    }
+
+    badge.addEventListener("click", function () {
+      overlay.hidden = false;
+      if (data) { renderModal(); } else { body.textContent = "Loading version history..."; load(); }
+    });
+    closeBtn.addEventListener("click", function () { overlay.hidden = true; });
+    overlay.addEventListener("click", function (e) { if (e.target === overlay) overlay.hidden = true; });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !overlay.hidden) overlay.hidden = true;
     });
   }
 

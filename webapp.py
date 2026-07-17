@@ -22,6 +22,7 @@ from pathlib import Path
 from flask import Flask, g, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
 
 import auth
+import changelog
 import configedit
 import historyexport
 import livecontrol
@@ -281,7 +282,7 @@ def _show_console() -> bool:
     return bool(app.config["RS_CONFIG"].get("debug", {}).get("show_console", False))
 
 
-_VERSION_CHECK_URL = "https://raw.githubusercontent.com/Screen4639/radioscribe/main/VERSION"
+_CHANGELOG_CHECK_URL = "https://raw.githubusercontent.com/Screen4639/radioscribe/main/CHANGELOG.md"
 _REPO_URL = "https://github.com/Screen4639/radioscribe"
 
 
@@ -295,22 +296,42 @@ def _version_tuple(version: str) -> tuple:
     return tuple(parts)
 
 
-@app.route("/api/version-check")
-def api_version_check():
+@app.route("/api/version-history")
+def api_version_history():
+    """Powers the sidebar's Version History dialog: merges this install's
+    own CHANGELOG.md (always available, reflects what's actually installed)
+    with the latest CHANGELOG.md on GitHub (best-effort -- shows release
+    notes for versions not yet pulled, but degrades to local-only if
+    offline)."""
     current = get_version()
+    local_path = Path(__file__).resolve().parent / "CHANGELOG.md"
+    local_text = local_path.read_text(encoding="utf-8") if local_path.exists() else ""
+    merged = {entry["version"]: entry for entry in changelog.parse_entries(local_text)}
+
+    checked_remote = False
     try:
-        req = urllib.request.Request(_VERSION_CHECK_URL, headers={"User-Agent": "RadioScribe"})
+        req = urllib.request.Request(_CHANGELOG_CHECK_URL, headers={"User-Agent": "RadioScribe"})
         with urllib.request.urlopen(req, timeout=5) as resp:
-            latest = resp.read().decode("utf-8").strip()
-        return jsonify(
-            checked=True,
-            current=current,
-            latest=latest,
-            up_to_date=_version_tuple(current) >= _version_tuple(latest),
-            repo_url=_REPO_URL,
-        )
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
-        return jsonify(checked=False, current=current, error=str(exc), repo_url=_REPO_URL)
+            remote_text = resp.read().decode("utf-8")
+        checked_remote = True
+        for entry in changelog.parse_entries(remote_text):
+            merged.setdefault(entry["version"], entry)  # local copy wins if both have it
+    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
+        pass
+
+    entries = sorted(merged.values(), key=lambda e: _version_tuple(e["version"]), reverse=True)
+    for entry in entries:
+        entry["current"] = entry["version"] == current
+
+    latest = entries[0]["version"] if entries else current
+    return jsonify(
+        current=current,
+        latest=latest,
+        up_to_date=_version_tuple(current) >= _version_tuple(latest),
+        checked_remote=checked_remote,
+        repo_url=_REPO_URL,
+        entries=entries,
+    )
 
 
 def _enumerate_drives() -> list:
