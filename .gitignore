@@ -16,7 +16,8 @@ recordings/
 config.yaml
 .claude/
 
-# Auth (opt-in) and session-profile registry -- local, never committed
+# Auth (opt-in), session-profile registry, and personnel roster -- local, never committed
 users.json
 secret_key
 sessions.json
+personnel.json

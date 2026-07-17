@@ -116,6 +116,45 @@
     <input type="text" id="p-ntfy-topic" value="{{ cfg.notifications.ntfy.topic }}">
   </div>
 
+  <h3>Telegram</h3>
+  <div class="prefs-grid">
+    <label for="p-tg-enabled">Send to Telegram</label>
+    <input type="checkbox" id="p-tg-enabled" {{ 'checked' if cfg.notifications.telegram.enabled }}>
+    <label for="p-tg-token">Bot token</label>
+    <input type="text" id="p-tg-token" value="{{ cfg.notifications.telegram.bot_token }}" autocomplete="off">
+    <label for="p-tg-chat">Chat ID</label>
+    <input type="text" id="p-tg-chat" value="{{ cfg.notifications.telegram.chat_id }}">
+  </div>
+  <p class="prefs-hint">
+    Create a bot by messaging <strong>@BotFather</strong> on Telegram (<code>/newbot</code>) to get the
+    token. To find the Chat ID, add the bot to your group (or message it directly), then check
+    <code>https://api.telegram.org/bot&lt;token&gt;/getUpdates</code> for the <code>chat.id</code>.
+  </p>
+
+  <h3>Email</h3>
+  <div class="prefs-grid">
+    <label for="p-email-enabled">Send email</label>
+    <input type="checkbox" id="p-email-enabled" {{ 'checked' if cfg.notifications.email.enabled }}>
+    <label for="p-email-host">SMTP host</label>
+    <input type="text" id="p-email-host" value="{{ cfg.notifications.email.smtp_host }}">
+    <label for="p-email-port">SMTP port</label>
+    <input type="number" id="p-email-port" value="{{ cfg.notifications.email.smtp_port }}">
+    <label for="p-email-tls">Use STARTTLS</label>
+    <input type="checkbox" id="p-email-tls" {{ 'checked' if cfg.notifications.email.use_tls }}>
+    <label for="p-email-user">Username</label>
+    <input type="text" id="p-email-user" value="{{ cfg.notifications.email.username }}" autocomplete="off">
+    <label for="p-email-pass">Password</label>
+    <input type="password" id="p-email-pass" value="{{ cfg.notifications.email.password }}" autocomplete="new-password">
+    <label for="p-email-from">From address</label>
+    <input type="text" id="p-email-from" value="{{ cfg.notifications.email.from }}">
+    <label for="p-email-to">To address(es)</label>
+    <input type="text" id="p-email-to" value="{{ cfg.notifications.email.to }}">
+  </div>
+  <p class="prefs-hint">
+    For Gmail, use <code>smtp.gmail.com</code> port <code>587</code> with an
+    <strong>app password</strong> (not your normal password). Separate multiple recipients with commas.
+  </p>
+
   <h3>Rules</h3>
   <div class="dynamic-list" id="rule-list"></div>
   <button type="button" id="rule-add" class="secondary">Add rule</button>
@@ -128,12 +167,16 @@
     <input type="checkbox" id="p-map-enabled" {{ 'checked' if cfg.features.map_enabled }}>
     <label for="p-editing-enabled">Allow editing transcripts &amp; notes</label>
     <input type="checkbox" id="p-editing-enabled" {{ 'checked' if cfg.features.editing_enabled }}>
+    <label for="p-personnel-enabled">Resolve radio IDs to personnel names</label>
+    <input type="checkbox" id="p-personnel-enabled" {{ 'checked' if cfg.features.personnel_enabled }}>
   </div>
   <p class="prefs-hint">
     Map: dormant until a location data source is wired up for your setup -- nothing shows unless a
     call actually has coordinates. Editing: from the History page, editor accounts (or anyone, if
     login is off) can correct a transcript or add a note; edits update the dashboard/database only,
-    not the original daily text logs.
+    not the original daily text logs. Personnel: manage the roster and radio assignments on the
+    Personnel page (appears in the sidebar once this is on); only applies to talkgroups checked
+    "Ours" below.
   </p>
 </section>
 
@@ -178,6 +221,19 @@
     tunnel (Tailscale, Cloudflare Tunnel) in front of it -- this app's own server isn't meant to be
     directly internet-facing.
   </p>
+
+  {% if pending_accounts %}
+  <h3>Pending approval</h3>
+  <div class="dynamic-list" id="pending-account-list">
+    {% for account in pending_accounts %}
+    <div class="dynamic-row" data-username="{{ account.username }}">
+      <span>{{ account.username }} ({{ account.role }})</span>
+      <button type="button" class="account-approve">Approve</button>
+      <button type="button" class="row-remove account-delete">Reject</button>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
 
   <h3>Existing accounts</h3>
   <div class="dynamic-list" id="account-list">
@@ -241,6 +297,6 @@
 
 {% endblock %}
 {% block scripts %}
-<script id="prefs-initial-data" type="application/json">{{ {"talkgroups": cfg.logging.talkgroups, "notification_rules": cfg.notifications.rules} | tojson }}</script>
+<script id="prefs-initial-data" type="application/json">{{ {"talkgroups": cfg.logging.talkgroups, "notification_rules": cfg.notifications.rules, "team_talkgroups": cfg.logging.team_talkgroups} | tojson }}</script>
 <script>window.RS_MODE = 'preferences';</script>
 {% endblock %}

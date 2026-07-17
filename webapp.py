@@ -8,6 +8,7 @@ import argparse
 import logging
 import logging.handlers
 import re
+import secrets
 import sqlite3
 import string
 import subprocess
@@ -18,13 +19,14 @@ from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 
-from flask import Flask, g, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, g, jsonify, make_response, redirect, render_template, request, send_file, session, url_for
 
 import auth
 import configedit
 import historyexport
 import livecontrol
 import logstore
+import personnel
 import pidlock
 import scanjobs
 import sdrtrunk_aliases
@@ -73,7 +75,22 @@ def inject_display_settings():
         "current_role": session.get("role") if auth_enabled else None,
         "map_enabled": bool(features_cfg.get("map_enabled", False)),
         "editing_enabled": bool(features_cfg.get("editing_enabled", False)) and can_edit,
+        "personnel_enabled": bool(features_cfg.get("personnel_enabled", False)),
     }
+
+
+def _set_device_cookie(resp, device_id: str) -> None:
+    """Persist the per-browser device id used for login rate limiting. Not a
+    secret (just a random tag), but HttpOnly + a 1-year life keep it stable and
+    out of page scripts. Secure flag mirrors the session-cookie decision so it
+    behaves the same behind an HTTPS proxy vs. plain LAN."""
+    resp.set_cookie(
+        "rs_device", device_id,
+        max_age=60 * 60 * 24 * 365,
+        httponly=True,
+        samesite="Lax",
+        secure=app.config.get("SESSION_COOKIE_SECURE", False),
+    )
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -81,25 +98,70 @@ def login_page():
     app_root = app.config["RS_APP_ROOT"]
     error = None
 
+    device_id = request.cookies.get("rs_device")
+    new_device = not device_id
+    if new_device:
+        device_id = secrets.token_hex(16)
+
     if request.method == "POST":
         ip = request.remote_addr or "unknown"
-        if auth.is_rate_limited(ip):
+        if auth.is_login_blocked(device_id, ip):
             error = "Too many failed attempts. Try again in a few minutes."
         else:
             username = request.form.get("username", "")
             password = request.form.get("password", "")
-            user = auth.verify_login(app_root, username, password)
+            try:
+                user = auth.verify_login(app_root, username, password)
+            except auth.AccountPending:
+                error = "This account is still pending approval."
+                user = None
             if user:
-                auth.clear_login_failures(ip)
+                auth.clear_login_failures(device_id)
                 session.clear()  # never reuse a pre-login session id
                 session["user"] = user["username"]
                 session["role"] = user["role"]
                 next_path = request.args.get("next") or url_for("live")
-                return redirect(next_path)
-            auth.record_login_failure(ip)
-            error = "Invalid username or password."
+                resp = redirect(next_path)
+                if new_device:
+                    _set_device_cookie(resp, device_id)
+                return resp
+            if error is None:
+                auth.record_login_failure(device_id, ip)
+                error = "Invalid username or password."
 
-    return render_template("login.html", error=error)
+    resp = make_response(render_template("login.html", error=error))
+    if new_device:
+        _set_device_cookie(resp, device_id)
+    return resp
+
+
+@app.route("/register", methods=["GET", "POST"])
+def register_page():
+    if not app.config["RS_CONFIG"].get("auth", {}).get("enabled", False):
+        return redirect(url_for("live"))
+
+    app_root = app.config["RS_APP_ROOT"]
+    error = None
+    message = None
+
+    if request.method == "POST":
+        ip = request.remote_addr or "unknown"
+        if auth.is_registration_rate_limited(ip):
+            error = "Too many requests. Try again later."
+        else:
+            auth.record_registration_attempt(ip)
+            username = request.form.get("username", "").strip()
+            password = request.form.get("password", "")
+            if not username or len(password) < 8:
+                error = "Username and a password of at least 8 characters are required."
+            else:
+                try:
+                    auth.register_user(app_root, username, password)
+                    message = "Request submitted. An admin needs to approve your account before you can log in."
+                except ValueError:
+                    error = "That username is already taken."
+
+    return render_template("register.html", error=error, message=message)
 
 
 @app.route("/logout", methods=["POST"])
@@ -288,7 +350,8 @@ def preferences_page():
     accounts = auth.load_users(app.config["RS_APP_ROOT"])
     return render_template(
         "preferences.html", cfg=app.config["RS_CONFIG"], autostart_registered=_autostart_registered(),
-        accounts=[{"username": u["username"], "role": u["role"]} for u in accounts],
+        accounts=[{"username": u["username"], "role": u["role"]} for u in accounts if u.get("enabled", True)],
+        pending_accounts=[{"username": u["username"], "role": u["role"]} for u in accounts if not u.get("enabled", True)],
     )
 
 
@@ -359,6 +422,10 @@ def api_save_preferences():
         rules = body.get("notification_rules")
         if rules is not None:
             configedit.set_notification_rules(config_path, rules)
+
+        team_talkgroups = body.get("team_talkgroups")
+        if team_talkgroups is not None:
+            configedit.set_team_talkgroups(config_path, team_talkgroups)
     except (OSError, ValueError, KeyError) as exc:
         return jsonify(error=f"Failed to save: {exc}"), 500
 
@@ -370,7 +437,7 @@ def api_save_preferences():
 @auth.require_role("editor")
 def api_accounts_list():
     users = auth.load_users(app.config["RS_APP_ROOT"])
-    return jsonify(accounts=[{"username": u["username"], "role": u["role"]} for u in users])
+    return jsonify(accounts=[{"username": u["username"], "role": u["role"], "enabled": u.get("enabled", True)} for u in users])
 
 
 @app.route("/api/accounts", methods=["POST"])
@@ -406,6 +473,14 @@ def api_accounts_delete(username):
 
     auth.delete_user(app_root, username)
     return jsonify(message=f"Deleted account '{username}'.")
+
+
+@app.route("/api/accounts/<username>/approve", methods=["POST"])
+@auth.require_role("editor")
+def api_accounts_approve(username):
+    if not auth.approve_user(app.config["RS_APP_ROOT"], username):
+        return jsonify(error="No such account."), 404
+    return jsonify(message=f"Approved '{username}'.")
 
 
 @app.route("/sessions")
@@ -452,6 +527,88 @@ def api_sessions_activate(session_id):
         return jsonify(error=message), 404
     _reload_config()
     return jsonify(message=message)
+
+
+@app.route("/personnel")
+@auth.require_role("editor")
+def personnel_page():
+    roster = personnel.load_roster(app.config["RS_APP_ROOT"])
+    person_names = {p["id"]: p["name"] for p in roster["personnel"]}
+    return render_template("personnel.html", roster=roster, person_names=person_names)
+
+
+@app.route("/api/personnel", methods=["POST"])
+@auth.require_role("editor")
+def api_personnel_add():
+    body = request.get_json(force=True, silent=True) or {}
+    name = (body.get("name") or "").strip()
+    if not name:
+        return jsonify(error="A name is required."), 400
+    person_id = personnel.add_person(app.config["RS_APP_ROOT"], name, body.get("title") or "")
+    return jsonify(message=f"Added '{name}'.", id=person_id)
+
+
+@app.route("/api/personnel/<person_id>", methods=["DELETE"])
+@auth.require_role("editor")
+def api_personnel_remove(person_id):
+    if not personnel.remove_person(app.config["RS_APP_ROOT"], person_id):
+        return jsonify(error="No such person."), 404
+    return jsonify(message="Removed.")
+
+
+@app.route("/api/radios", methods=["POST"])
+@auth.require_role("editor")
+def api_radios_add():
+    body = request.get_json(force=True, silent=True) or {}
+    radio_id = (body.get("radio_id") or "").strip()
+    kind = body.get("kind")
+    if not radio_id or kind not in ("permanent", "semi_permanent", "temporary"):
+        return jsonify(error="A radio ID and a valid kind are required."), 400
+    personnel.add_radio(app.config["RS_APP_ROOT"], radio_id, kind)
+    return jsonify(message=f"Added radio '{radio_id}'.")
+
+
+@app.route("/api/radios/<radio_id>", methods=["DELETE"])
+@auth.require_role("editor")
+def api_radios_remove(radio_id):
+    if not personnel.remove_radio(app.config["RS_APP_ROOT"], radio_id):
+        return jsonify(error="No such radio."), 404
+    return jsonify(message="Removed.")
+
+
+@app.route("/api/radios/<radio_id>/assign", methods=["POST"])
+@auth.require_role("editor")
+def api_radios_assign(radio_id):
+    body = request.get_json(force=True, silent=True) or {}
+    person_id = body.get("person_id") or None
+    guest_name = body.get("guest_name") or None
+    if not person_id and not guest_name:
+        return jsonify(error="Pick a person or enter a guest name."), 400
+    if not personnel.assign_radio(app.config["RS_APP_ROOT"], radio_id, person_id=person_id, guest_name=guest_name):
+        return jsonify(error="No such radio."), 404
+    return jsonify(message="Assigned.")
+
+
+@app.route("/api/radios/<radio_id>/return", methods=["POST"])
+@auth.require_role("editor")
+def api_radios_return(radio_id):
+    if not personnel.return_radio(app.config["RS_APP_ROOT"], radio_id):
+        return jsonify(error="No such radio."), 404
+    return jsonify(message="Returned to pool.")
+
+
+@app.route("/api/radios/<radio_id>/reassign", methods=["POST"])
+@auth.require_role("editor")
+def api_radios_reassign(radio_id):
+    """The deliberate, confirmation-gated path (gated in the UI, not here)
+    for changing who a *permanent* radio belongs to."""
+    body = request.get_json(force=True, silent=True) or {}
+    person_id = (body.get("person_id") or "").strip()
+    if not person_id:
+        return jsonify(error="Pick a person to reassign this radio to."), 400
+    if not personnel.reassign_permanent(app.config["RS_APP_ROOT"], radio_id, person_id):
+        return jsonify(error="No such permanent radio."), 404
+    return jsonify(message="Reassigned.")
 
 
 @app.route("/api/autostart/status")
@@ -660,7 +817,7 @@ def _auth_gate():
     if request.method == "POST" and not auth.csrf_valid():
         return jsonify(error="Invalid or missing CSRF token"), 403
 
-    if request.endpoint == "login_page":
+    if request.endpoint in ("login_page", "register_page"):
         return None
 
     if not session.get("user"):

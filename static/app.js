@@ -50,10 +50,10 @@
       row.appendChild(editedBadge);
     }
 
-    if (window.RS_SHOW_RADIO_ID && call.radio_id) {
+    if (call.assigned_name || (window.RS_SHOW_RADIO_ID && call.radio_id)) {
       var radio = document.createElement("span");
       radio.className = "call-radio";
-      radio.textContent = "[" + call.radio_id + "]";
+      radio.textContent = call.assigned_name ? call.assigned_name : "[" + call.radio_id + "]";
       row.appendChild(radio);
     }
 
@@ -497,24 +497,28 @@
     // ---- Talkgroups (dynamic id -> name rows) ----
     var talkgroupList = document.getElementById("talkgroup-list");
     var talkgroupAddBtn = document.getElementById("talkgroup-add");
+    var teamTalkgroupIds = (initialData.team_talkgroups || []).map(function (id) { return String(id); });
 
-    function addTalkgroupRow(id, name) {
+    function addTalkgroupRow(id, name, isOurs) {
       var row = document.createElement("div");
       row.className = "dynamic-row";
       row.innerHTML =
         '<input type="text" class="tg-id" placeholder="Talkgroup ID" style="width:120px">' +
         '<input type="text" class="tg-name" placeholder="Friendly name" style="flex:1 1 200px">' +
+        '<label style="display:flex;align-items:center;gap:0.3rem;font-size:0.85rem;">' +
+        '<input type="checkbox" class="tg-ours"> Ours</label>' +
         '<button type="button" class="row-remove">Remove</button>';
       row.querySelector(".tg-id").value = id || "";
       row.querySelector(".tg-name").value = name || "";
+      row.querySelector(".tg-ours").checked = !!isOurs;
       row.querySelector(".row-remove").addEventListener("click", function () { row.remove(); });
       talkgroupList.appendChild(row);
     }
 
     Object.keys(initialData.talkgroups || {}).forEach(function (id) {
-      addTalkgroupRow(id, initialData.talkgroups[id]);
+      addTalkgroupRow(id, initialData.talkgroups[id], teamTalkgroupIds.indexOf(String(id)) !== -1);
     });
-    talkgroupAddBtn.addEventListener("click", function () { addTalkgroupRow("", ""); });
+    talkgroupAddBtn.addEventListener("click", function () { addTalkgroupRow("", "", false); });
 
     function collectTalkgroups() {
       var out = {};
@@ -522,6 +526,15 @@
         var id = row.querySelector(".tg-id").value.trim();
         var name = row.querySelector(".tg-name").value.trim();
         if (id && name) out[id] = name;
+      });
+      return out;
+    }
+
+    function collectTeamTalkgroups() {
+      var out = [];
+      talkgroupList.querySelectorAll(".dynamic-row").forEach(function (row) {
+        var id = row.querySelector(".tg-id").value.trim();
+        if (id && row.querySelector(".tg-ours").checked) out.push(id);
       });
       return out;
     }
@@ -673,6 +686,7 @@
 
     // ---- Accounts ----
     var accountList = document.getElementById("account-list");
+    var pendingAccountList = document.getElementById("pending-account-list");
     var accountCreateBtn = document.getElementById("account-create");
     var accountStatusEl = document.getElementById("account-status");
 
@@ -711,6 +725,27 @@
     }
 
     accountList.querySelectorAll(".dynamic-row").forEach(wireAccountDelete);
+    if (pendingAccountList) {
+      pendingAccountList.querySelectorAll(".dynamic-row").forEach(function (row) {
+        wireAccountDelete(row);
+        row.querySelector(".account-approve").addEventListener("click", function () {
+          var username = row.dataset.username;
+          fetch("/api/accounts/" + encodeURIComponent(username) + "/approve", { method: "POST" })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+              if (data.error) {
+                accountStatusEl.textContent = data.error;
+                return;
+              }
+              var role = row.querySelector("span").textContent.match(/\(([^)]+)\)/);
+              row.remove();
+              wireAccountDelete(addAccountRow(username, role ? role[1] : "viewer"));
+              accountStatusEl.textContent = data.message || "";
+            })
+            .catch(function () { accountStatusEl.textContent = "Request failed."; });
+        });
+      });
+    }
 
     accountCreateBtn.addEventListener("click", function () {
       var username = document.getElementById("p-new-username").value.trim();
@@ -764,16 +799,29 @@
           "notifications.enabled": document.getElementById("p-notif-enabled").checked,
           "notifications.ntfy.server": document.getElementById("p-ntfy-server").value,
           "notifications.ntfy.topic": document.getElementById("p-ntfy-topic").value,
+          "notifications.telegram.enabled": document.getElementById("p-tg-enabled").checked,
+          "notifications.telegram.bot_token": document.getElementById("p-tg-token").value.trim(),
+          "notifications.telegram.chat_id": document.getElementById("p-tg-chat").value.trim(),
+          "notifications.email.enabled": document.getElementById("p-email-enabled").checked,
+          "notifications.email.smtp_host": document.getElementById("p-email-host").value.trim(),
+          "notifications.email.smtp_port": parseInt(document.getElementById("p-email-port").value, 10) || 587,
+          "notifications.email.use_tls": document.getElementById("p-email-tls").checked,
+          "notifications.email.username": document.getElementById("p-email-user").value.trim(),
+          "notifications.email.password": document.getElementById("p-email-pass").value,
+          "notifications.email.from": document.getElementById("p-email-from").value.trim(),
+          "notifications.email.to": document.getElementById("p-email-to").value.trim(),
           "dashboard.host": document.getElementById("p-host").value,
           "dashboard.port": parseInt(document.getElementById("p-port").value, 10) || 8420,
           "dashboard.page_size": parseInt(document.getElementById("p-page-size").value, 10) || 50,
           "debug.show_console": document.getElementById("p-show-console").checked,
           "auth.enabled": document.getElementById("p-auth-enabled").checked,
           "features.map_enabled": document.getElementById("p-map-enabled").checked,
-          "features.editing_enabled": document.getElementById("p-editing-enabled").checked
+          "features.editing_enabled": document.getElementById("p-editing-enabled").checked,
+          "features.personnel_enabled": document.getElementById("p-personnel-enabled").checked
         },
         talkgroups: collectTalkgroups(),
-        notification_rules: collectRules()
+        notification_rules: collectRules(),
+        team_talkgroups: collectTeamTalkgroups()
       };
 
       saveStatusEl.textContent = "Saving...";
@@ -929,9 +977,135 @@
     });
   }
 
+  function initPersonnel() {
+    var personStatus = document.getElementById("person-status");
+    var radioStatus = document.getElementById("radio-status");
+
+    function postJSON(url, body) {
+      return fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {})
+      }).then(function (r) { return r.json(); });
+    }
+
+    document.getElementById("person-add").addEventListener("click", function () {
+      var name = document.getElementById("p-new-name").value.trim();
+      var title = document.getElementById("p-new-title").value.trim();
+      if (!name) { personStatus.textContent = "A name is required."; return; }
+      postJSON("/api/personnel", { name: name, title: title })
+        .then(function (data) {
+          if (data.error) { personStatus.textContent = data.error; return; }
+          window.location.reload();
+        })
+        .catch(function () { personStatus.textContent = "Request failed."; });
+    });
+
+    document.querySelectorAll(".person-remove").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var row = btn.closest(".dynamic-row");
+        var id = row.dataset.id;
+        if (!confirm("Remove this person? Any radios assigned to them will become unassigned.")) return;
+        fetch("/api/personnel/" + encodeURIComponent(id), { method: "DELETE" })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.error) { personStatus.textContent = data.error; return; }
+            window.location.reload();
+          })
+          .catch(function () { personStatus.textContent = "Request failed."; });
+      });
+    });
+
+    function addRadio(inputId, kind, buttonId) {
+      document.getElementById(buttonId).addEventListener("click", function () {
+        var radioId = document.getElementById(inputId).value.trim();
+        if (!radioId) { radioStatus.textContent = "A radio ID is required."; return; }
+        postJSON("/api/radios", { radio_id: radioId, kind: kind })
+          .then(function (data) {
+            if (data.error) { radioStatus.textContent = data.error; return; }
+            window.location.reload();
+          })
+          .catch(function () { radioStatus.textContent = "Request failed."; });
+      });
+    }
+    addRadio("p-new-permanent-id", "permanent", "permanent-radio-add");
+    addRadio("p-new-semi-id", "semi_permanent", "semi-radio-add");
+    addRadio("p-new-temp-id", "temporary", "temp-radio-add");
+
+    document.querySelectorAll(".radio-remove").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var radioId = btn.closest(".radio-row").dataset.id;
+        if (!confirm("Remove radio '" + radioId + "' entirely?")) return;
+        fetch("/api/radios/" + encodeURIComponent(radioId), { method: "DELETE" })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.error) { radioStatus.textContent = data.error; return; }
+            window.location.reload();
+          })
+          .catch(function () { radioStatus.textContent = "Request failed."; });
+      });
+    });
+
+    document.querySelectorAll(".radio-row[data-kind='semi_permanent'], .radio-row[data-kind='temporary']").forEach(function (row) {
+      var targetSelect = row.querySelector(".radio-assign-target");
+      var guestInput = row.querySelector(".radio-guest-name");
+      targetSelect.addEventListener("change", function () {
+        guestInput.style.display = targetSelect.value === "guest" ? "" : "none";
+      });
+
+      row.querySelector(".radio-assign").addEventListener("click", function () {
+        var radioId = row.dataset.id;
+        var value = targetSelect.value;
+        var body = {};
+        if (value === "guest") {
+          var guestName = guestInput.value.trim();
+          if (!guestName) { radioStatus.textContent = "Enter a guest name."; return; }
+          body.guest_name = guestName;
+        } else if (value.indexOf("person:") === 0) {
+          body.person_id = value.slice("person:".length);
+        } else {
+          radioStatus.textContent = "Pick a person or guest first.";
+          return;
+        }
+        postJSON("/api/radios/" + encodeURIComponent(radioId) + "/assign", body)
+          .then(function (data) {
+            if (data.error) { radioStatus.textContent = data.error; return; }
+            window.location.reload();
+          })
+          .catch(function () { radioStatus.textContent = "Request failed."; });
+      });
+
+      row.querySelector(".radio-return").addEventListener("click", function () {
+        var radioId = row.dataset.id;
+        postJSON("/api/radios/" + encodeURIComponent(radioId) + "/return")
+          .then(function (data) {
+            if (data.error) { radioStatus.textContent = data.error; return; }
+            window.location.reload();
+          })
+          .catch(function () { radioStatus.textContent = "Request failed."; });
+      });
+    });
+
+    document.querySelectorAll(".radio-row[data-kind='permanent']").forEach(function (row) {
+      row.querySelector(".radio-reassign").addEventListener("click", function () {
+        var radioId = row.dataset.id;
+        var personId = row.querySelector(".radio-reassign-target").value;
+        if (!personId) { radioStatus.textContent = "Pick who to reassign this radio to."; return; }
+        if (!confirm("Reassign this permanent radio to a different person?")) return;
+        postJSON("/api/radios/" + encodeURIComponent(radioId) + "/reassign", { person_id: personId })
+          .then(function (data) {
+            if (data.error) { radioStatus.textContent = data.error; return; }
+            window.location.reload();
+          })
+          .catch(function () { radioStatus.textContent = "Request failed."; });
+      });
+    });
+  }
+
   initVersionBadge();
   if (window.RS_MODE === "live") initLive();
   if (window.RS_MODE === "history") initHistory();
   if (window.RS_MODE === "preferences") initPreferences();
   if (window.RS_MODE === "sessions") initSessions();
+  if (window.RS_MODE === "personnel") initPersonnel();
 })();

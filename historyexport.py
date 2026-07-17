@@ -54,7 +54,12 @@ def build_pdf(display_rows: list) -> bytes:
             pdf.set_font("Courier", size=9)
 
         prefix = f"{row['display_time']}  "
-        radio = f"  [{row['radio_id']}]" if row.get("radio_id") else ""
+        if row.get("assigned_name"):
+            radio = f"  {row['assigned_name']}"
+        elif row.get("radio_id"):
+            radio = f"  [{row['radio_id']}]"
+        else:
+            radio = ""
         transcript_width = max(_PAGE_WIDTH_CHARS - len(prefix) - len(radio), 20)
         wrapped = _wrap(row["transcript"] or "", transcript_width)
 

@@ -19,6 +19,9 @@
       <a href="/history" class="{{ 'active' if request.path == '/history' else '' }}">History</a>
       <a href="/preferences" class="{{ 'active' if request.path == '/preferences' else '' }}">Preferences</a>
       <a href="/sessions" class="{{ 'active' if request.path == '/sessions' else '' }}">Sessions</a>
+      {% if personnel_enabled and (not auth_enabled or current_role == 'editor') %}
+      <a href="/personnel" class="{{ 'active' if request.path == '/personnel' else '' }}">Personnel</a>
+      {% endif %}
     </nav>
     <div class="sidebar-footer">
       {% if auth_enabled and current_username %}
@@ -51,6 +54,7 @@ window.RS_HEADER_SILENCE_MINUTES = {{ header_silence_minutes }};
 window.RS_VERSION = {{ version | tojson }};
 window.RS_MAP_ENABLED = {{ 'true' if map_enabled else 'false' }};
 window.RS_EDITING_ENABLED = {{ 'true' if editing_enabled else 'false' }};
+window.RS_PERSONNEL_ENABLED = {{ 'true' if personnel_enabled else 'false' }};
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/static/sw.js').catch(function () {});
 }

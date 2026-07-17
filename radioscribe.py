@@ -22,6 +22,7 @@ from faster_whisper import WhisperModel
 import location
 import logstore
 import notifier
+import personnel
 import pidlock
 import plugins
 import proclaunch
@@ -165,6 +166,7 @@ def process_file(
     plugin: CapturePlugin,
     check_stability: bool = True,
     location_plugin: location.LocationPlugin | None = None,
+    app_root: Path | None = None,
 ) -> str:
     """Transcribe and log one call. Returns a status string ("transcribed",
     "duplicate", "unrecognized", "empty", "hallucination", "error") -- used
@@ -210,6 +212,19 @@ def process_file(
     coords = (location_plugin or location.NullLocationPlugin()).get_location(row)
     if coords:
         row["latitude"], row["longitude"] = coords
+
+    if app_root and cfg.get("features", {}).get("personnel_enabled", False):
+        # talkgroup_id is always a str (parsed straight from the filename);
+        # team_talkgroups comes back from yaml as a list of ints -- coerce
+        # to strings so the membership check below actually matches.
+        team_talkgroup_ids = {str(t) for t in (cfg["logging"].get("team_talkgroups", []) or [])}
+        # Fresh read every call, not cached in this long-lived cfg -- the
+        # roster file is tiny, and this is what lets a radio reassignment
+        # take effect on the very next call with no live-watcher restart.
+        roster = personnel.load_roster(app_root)
+        assigned_name = personnel.resolve_name(row["radio_id"], talkgroup_id, team_talkgroup_ids, roster)
+        if assigned_name:
+            row["assigned_name"] = assigned_name
 
     try:
         row_id = logstore.insert_call(conn, row)
@@ -264,7 +279,7 @@ def load_whisper_model(cfg: dict) -> WhisperModel:
     )
 
 
-def watch_recordings(cfg: dict, plugin: CapturePlugin) -> None:
+def watch_recordings(cfg: dict, plugin: CapturePlugin, app_root: Path | None = None) -> None:
     recordings_dir = Path(cfg["paths"]["recordings_dir"])
     wait_for_recordings_dir(recordings_dir)
 
@@ -288,14 +303,14 @@ def watch_recordings(cfg: dict, plugin: CapturePlugin) -> None:
                 continue
             seen.add(name)
             try:
-                process_file(path, model, conn, log_writer, cfg, plugin, check_stability=True)
+                process_file(path, model, conn, log_writer, cfg, plugin, check_stability=True, app_root=app_root)
             except Exception:
                 log.exception("Unexpected error processing %s -- continuing to watch for new calls", name)
 
         time.sleep(POLL_INTERVAL_SECONDS)
 
 
-def run_batch(cfg: dict, plugin: CapturePlugin, batch_dir: Path, check_stability: bool) -> None:
+def run_batch(cfg: dict, plugin: CapturePlugin, batch_dir: Path, check_stability: bool, app_root: Path | None = None) -> None:
     """Process every not-yet-seen file in batch_dir once, then return (no
     infinite polling loop). Used for catching up on a backlog of previously
     recorded audio."""
@@ -314,7 +329,7 @@ def run_batch(cfg: dict, plugin: CapturePlugin, batch_dir: Path, check_stability
     counts: dict[str, int] = {}
     for path in files:
         try:
-            status = process_file(path, model, conn, log_writer, cfg, plugin, check_stability=check_stability)
+            status = process_file(path, model, conn, log_writer, cfg, plugin, check_stability=check_stability, app_root=app_root)
         except Exception:
             log.exception("Unexpected error processing %s", path.name)
             status = "error"
@@ -381,6 +396,8 @@ def main():
         log.exception("Failed to load config from %s -- cannot continue", args.config)
         sys.exit(1)
 
+    app_root = Path(args.config).resolve().parent
+
     real_logs_dir = Path(cfg["paths"]["logs_dir"])
     if bootstrap_handler is not None and real_logs_dir.resolve() != fallback_logs_dir.resolve():
         logging.getLogger().removeHandler(bootstrap_handler)
@@ -421,7 +438,7 @@ def main():
         batch_dir = Path(args.batch_dir) if args.batch_dir else Path(cfg["paths"]["recordings_dir"])
         pidlock.write_pid(batch_pid_path)
         try:
-            run_batch(cfg, plugin, batch_dir, check_stability=not args.no_stability_check)
+            run_batch(cfg, plugin, batch_dir, check_stability=not args.no_stability_check, app_root=app_root)
         finally:
             pidlock.remove_pid(batch_pid_path)
         sys.exit(0)
@@ -445,7 +462,7 @@ def main():
 
     pidlock.write_pid(live_pid_path)
     try:
-        watch_recordings(cfg, plugin)
+        watch_recordings(cfg, plugin, app_root=app_root)
     except KeyboardInterrupt:
         log.info("Shutting down.")
         launcher.stop()

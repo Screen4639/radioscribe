@@ -35,6 +35,7 @@ _ADDED_COLUMNS = [
     ("longitude", "REAL"),
     ("notes", "TEXT"),
     ("edited", "INTEGER NOT NULL DEFAULT 0"),
+    ("assigned_name", "TEXT"),
 ]
 
 
@@ -64,14 +65,14 @@ def connect(db_path: str) -> sqlite3.Connection:
 def insert_call(conn: sqlite3.Connection, record: dict) -> int | None:
     """Insert a transcribed call. Returns the new row id, or None if audio_file
     was already present (e.g. reprocessed after a restart)."""
-    record = {"latitude": None, "longitude": None, **record}
+    record = {"latitude": None, "longitude": None, "assigned_name": None, **record}
     cur = conn.execute(
         """
         INSERT OR IGNORE INTO calls
             (ts, epoch, call_date, call_time, system_name, talkgroup_id,
-             talkgroup_name, radio_id, transcript, audio_file, latitude, longitude)
+             talkgroup_name, radio_id, transcript, audio_file, latitude, longitude, assigned_name)
         VALUES (:ts, :epoch, :call_date, :call_time, :system_name, :talkgroup_id,
-                :talkgroup_name, :radio_id, :transcript, :audio_file, :latitude, :longitude)
+                :talkgroup_name, :radio_id, :transcript, :audio_file, :latitude, :longitude, :assigned_name)
         """,
         record,
     )

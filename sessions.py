@@ -21,6 +21,7 @@ from pathlib import Path
 
 import configedit
 import logstore
+import personnel
 
 
 def _sessions_path(config_path: str) -> Path:
@@ -120,6 +121,12 @@ def create_session(config_path: str, name: str, base_dir: str) -> str:
         "last_used_at": now,
     })
     _save_registry(config_path, registry)
+
+    # Only a brand-new session resets the shared/pool radio assignments --
+    # switching between existing sessions (activate_session) never touches
+    # them. Permanent/semi_permanent assignments are untouched either way.
+    personnel.reset_temporary_assignments(Path(config_path).resolve().parent)
+
     return session_id
 
 

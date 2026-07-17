@@ -602,3 +602,10 @@ button.secondary:hover { border-color: var(--accent); }
   font-size: 0.85rem;
   margin: 0;
 }
+
+.login-hint {
+  text-align: center;
+  font-size: 0.85rem;
+  margin: 0.25rem 0 0;
+}
+.login-hint a { color: var(--accent); }

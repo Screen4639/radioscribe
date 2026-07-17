@@ -38,7 +38,29 @@ def load_config(path: str) -> dict:
     features = cfg.setdefault("features", {})
     features.setdefault("map_enabled", False)
     features.setdefault("editing_enabled", False)
-    cfg.setdefault("logging", {}).setdefault("sdrtrunk_playlist_path", "")
+    features.setdefault("personnel_enabled", False)
+    logging_cfg = cfg.setdefault("logging", {})
+    logging_cfg.setdefault("sdrtrunk_playlist_path", "")
+    logging_cfg.setdefault("team_talkgroups", [])
+
+    # Alert channels beyond the original ntfy block -- setdefault so configs
+    # written before these existed still render/save without KeyError.
+    notif_cfg = cfg.setdefault("notifications", {})
+    notif_cfg.setdefault("enabled", False)
+    notif_cfg.setdefault("ntfy", {})
+    telegram_cfg = notif_cfg.setdefault("telegram", {})
+    telegram_cfg.setdefault("enabled", False)
+    telegram_cfg.setdefault("bot_token", "")
+    telegram_cfg.setdefault("chat_id", "")
+    email_cfg = notif_cfg.setdefault("email", {})
+    email_cfg.setdefault("enabled", False)
+    email_cfg.setdefault("smtp_host", "")
+    email_cfg.setdefault("smtp_port", 587)
+    email_cfg.setdefault("use_tls", True)
+    email_cfg.setdefault("username", "")
+    email_cfg.setdefault("password", "")
+    email_cfg.setdefault("from", "")
+    email_cfg.setdefault("to", "")
 
     base_dir = config_path.parent.resolve()
 

@@ -14,16 +14,44 @@ already a dependency -- no new package.
 import functools
 import json
 import secrets
+import threading
 import time
 from pathlib import Path
 
 from flask import jsonify, redirect, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
-_RATE_LIMIT_WINDOW_SECONDS = 900  # 15 minutes
-_RATE_LIMIT_MAX_ATTEMPTS = 5
+_RATE_LIMIT_WINDOW_SECONDS = 900  # 15 minutes, applies to both login buckets below
 
-_login_attempts: dict[str, list[float]] = {}
+# Login lockout is primarily per-*device* (a random cookie each browser carries),
+# so one person fat-fingering their password only locks their own browser -- not
+# everyone else sharing the same office IP behind NAT. A much looser per-IP
+# backstop still sits underneath it: a determined attacker can rotate/clear the
+# device cookie freely, so without the IP cap the device budget would be trivial
+# to bypass for brute-force. The IP ceiling is set high enough that a whole team
+# on one connection won't trip it from honest typos, but a bot hammering logins
+# from a single address still gets stopped.
+_DEVICE_MAX_ATTEMPTS = 5
+_IP_MAX_ATTEMPTS = 30
+
+_REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600  # 1 hour
+_REGISTER_RATE_LIMIT_MAX_ATTEMPTS = 3
+
+_device_attempts: dict[str, list[float]] = {}
+_ip_attempts: dict[str, list[float]] = {}
+_register_attempts: dict[str, list[float]] = {}
+
+# users.json is a flat file with an unlocked read-modify-write today, which
+# was fine when only editors touched it sequentially via Preferences. A
+# public /register route makes concurrent writes a real (if small) risk
+# under webapp.py's threaded=True -- this lock serializes every write.
+_users_lock = threading.Lock()
+
+
+class AccountPending(Exception):
+    """Raised by verify_login for a disabled (not-yet-approved) account --
+    raised before any password check happens at all, so a pending account
+    never reveals whether the submitted password was correct."""
 
 
 def _users_path(app_root: Path) -> Path:
@@ -51,9 +79,12 @@ def load_users(app_root: Path) -> list[dict]:
     if not path.exists():
         return []
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        users = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return []
+    for user in users:
+        user.setdefault("enabled", True)  # accounts created before this field existed are still active
+    return users
 
 
 def save_users(app_root: Path, users: list[dict]) -> None:
@@ -68,63 +99,123 @@ def find_user(app_root: Path, username: str) -> dict | None:
     return None
 
 
-def create_user(app_root: Path, username: str, password: str, role: str) -> None:
+def create_user(app_root: Path, username: str, password: str, role: str, enabled: bool = True) -> None:
     if role not in ("viewer", "editor"):
         raise ValueError(f"Invalid role: {role!r}")
     username = username.strip().lower()
-    users = load_users(app_root)
-    if any(u["username"] == username for u in users):
-        raise ValueError(f"User {username!r} already exists")
-    users.append({
-        "username": username,
-        "password_hash": generate_password_hash(password),
-        "role": role,
-    })
-    save_users(app_root, users)
+    with _users_lock:
+        users = load_users(app_root)
+        if any(u["username"] == username for u in users):
+            raise ValueError(f"User {username!r} already exists")
+        users.append({
+            "username": username,
+            "password_hash": generate_password_hash(password),
+            "role": role,
+            "enabled": enabled,
+        })
+        save_users(app_root, users)
+
+
+def register_user(app_root: Path, username: str, password: str) -> None:
+    """Self-service registration -- always role="viewer" (only an existing
+    editor can promote someone, via delete+recreate through create_user) and
+    always created disabled, revealing and granting nothing until an editor
+    approves it from Preferences."""
+    create_user(app_root, username, password, role="viewer", enabled=False)
+
+
+def approve_user(app_root: Path, username: str) -> bool:
+    username = username.strip().lower()
+    with _users_lock:
+        users = load_users(app_root)
+        for user in users:
+            if user["username"] == username:
+                user["enabled"] = True
+                save_users(app_root, users)
+                return True
+        return False
 
 
 def delete_user(app_root: Path, username: str) -> bool:
     username = username.strip().lower()
-    users = load_users(app_root)
-    remaining = [u for u in users if u["username"] != username]
-    if len(remaining) == len(users):
-        return False
-    save_users(app_root, remaining)
-    return True
+    with _users_lock:
+        users = load_users(app_root)
+        remaining = [u for u in users if u["username"] != username]
+        if len(remaining) == len(users):
+            return False
+        save_users(app_root, remaining)
+        return True
 
 
 def set_password(app_root: Path, username: str, new_password: str) -> bool:
     username = username.strip().lower()
-    users = load_users(app_root)
-    for user in users:
-        if user["username"] == username:
-            user["password_hash"] = generate_password_hash(new_password)
-            save_users(app_root, users)
-            return True
-    return False
+    with _users_lock:
+        users = load_users(app_root)
+        for user in users:
+            if user["username"] == username:
+                user["password_hash"] = generate_password_hash(new_password)
+                save_users(app_root, users)
+                return True
+        return False
 
 
 def verify_login(app_root: Path, username: str, password: str) -> dict | None:
+    """Returns the user dict on success, None on no-such-user/wrong-password.
+    Raises AccountPending for a disabled account -- checked before any
+    password comparison happens, so a pending account never leaks whether
+    the submitted password was actually correct."""
     user = find_user(app_root, username)
-    if user and check_password_hash(user["password_hash"], password):
+    if not user:
+        return None
+    if not user.get("enabled", True):
+        raise AccountPending()
+    if check_password_hash(user["password_hash"], password):
         return user
     return None
 
 
-def is_rate_limited(ip: str) -> bool:
-    attempts = _login_attempts.get(ip, [])
+def _recent_attempts(bucket: dict[str, list[float]], key: str) -> list[float]:
+    """Return (and prune to) the attempts for `key` still inside the window."""
     cutoff = time.time() - _RATE_LIMIT_WINDOW_SECONDS
+    attempts = [t for t in bucket.get(key, []) if t > cutoff]
+    bucket[key] = attempts
+    return attempts
+
+
+def is_login_blocked(device_id: str, ip: str) -> bool:
+    """Blocked if this browser has burned its own budget, OR the whole IP has
+    hit the (much higher) backstop -- see the constants above for the why."""
+    device_hits = len(_recent_attempts(_device_attempts, device_id))
+    ip_hits = len(_recent_attempts(_ip_attempts, ip))
+    return device_hits >= _DEVICE_MAX_ATTEMPTS or ip_hits >= _IP_MAX_ATTEMPTS
+
+
+def record_login_failure(device_id: str, ip: str) -> None:
+    now = time.time()
+    _device_attempts.setdefault(device_id, []).append(now)
+    _ip_attempts.setdefault(ip, []).append(now)
+
+
+def clear_login_failures(device_id: str) -> None:
+    """On a successful login, forgive this browser's failures. The IP backstop
+    is intentionally left to decay on its own so one correct guess can't reset
+    the ceiling protecting every other account reachable from that address."""
+    _device_attempts.pop(device_id, None)
+
+
+def is_registration_rate_limited(ip: str) -> bool:
+    """Separate bucket from login -- counts every registration *attempt*
+    (not just failures), since the concern here is unbounded users.json
+    growth / a spam-filled pending-approval list, not password brute-force."""
+    attempts = _register_attempts.get(ip, [])
+    cutoff = time.time() - _REGISTER_RATE_LIMIT_WINDOW_SECONDS
     attempts = [t for t in attempts if t > cutoff]
-    _login_attempts[ip] = attempts
-    return len(attempts) >= _RATE_LIMIT_MAX_ATTEMPTS
+    _register_attempts[ip] = attempts
+    return len(attempts) >= _REGISTER_RATE_LIMIT_MAX_ATTEMPTS
 
 
-def record_login_failure(ip: str) -> None:
-    _login_attempts.setdefault(ip, []).append(time.time())
-
-
-def clear_login_failures(ip: str) -> None:
-    _login_attempts.pop(ip, None)
+def record_registration_attempt(ip: str) -> None:
+    _register_attempts.setdefault(ip, []).append(time.time())
 
 
 def generate_csrf_token() -> str:

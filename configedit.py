@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 _yaml = YAML(typ="rt")
@@ -59,6 +60,12 @@ def _set_path(data, dotted_key: str, value: Any) -> None:
     parts = dotted_key.split(".")
     node = data
     for part in parts[:-1]:
+        # Auto-create missing intermediate mappings so scalar keys under a
+        # section that an older config.yaml predates (e.g. the newer
+        # notifications.telegram / notifications.email blocks) can still be
+        # written instead of KeyError-ing.
+        if part not in node:
+            node[part] = CommentedMap()
         node = node[part]
     node[parts[-1]] = _quoted_deep(value)
 
@@ -86,4 +93,13 @@ def set_notification_rules(config_path: str, rules: list) -> None:
     dict matching the existing schema (name/enabled/match/keywords|talkgroups)."""
     data = load(config_path)
     data["notifications"]["rules"] = _quoted_deep(rules)
+    save(config_path, data)
+
+
+def set_team_talkgroups(config_path: str, ids: list) -> None:
+    """Replaces the whole logging.team_talkgroups list -- which talkgroups
+    are "ours" for personnel-name resolution, separate from the talkgroups
+    dict's id->name mapping."""
+    data = load(config_path)
+    data["logging"]["team_talkgroups"] = [int(i) for i in ids]
     save(config_path, data)

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>Request access - RadioScribe</title>
+<link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="login-page">
+  <form class="login-card" method="post">
+    <h1>Request access</h1>
+    <p class="prefs-hint">Set your own username and password below. An admin needs to approve your account before you can log in -- you won't see anything until then.</p>
+    {% if error %}<p class="login-error">{{ error }}</p>{% endif %}
+    {% if message %}<p class="prefs-hint">{{ message }}</p>{% endif %}
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="register-username">Username</label>
+    <input type="text" id="register-username" name="username" autocomplete="username" required autofocus>
+    <label for="register-password">Password</label>
+    <input type="password" id="register-password" name="password" autocomplete="new-password" minlength="8" required>
+    <button type="submit">Request access</button>
+    <p class="login-hint"><a href="/login">Back to login</a></p>
+  </form>
+</div>
+</body>
+</html>

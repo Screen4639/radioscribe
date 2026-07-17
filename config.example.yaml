@@ -42,12 +42,30 @@ logging:
     52730: "County Fire Dispatch"
     52731: "County Fire Tac 1"
     # 12345: "Sheriff Ops 1"
+  team_talkgroups: []             # subset of the talkgroup ids above that are "ours" -- personnel-name
+                                    # resolution (features.personnel_enabled) only applies to calls on
+                                    # these; everything else always shows the raw radio ID, unaffected
 
 notifications:
-  enabled: false
+  enabled: false                  # master switch -- off = no alerts on any channel
+  # Alerts fire when a call matches one of the `rules` below, then go out on
+  # every channel that is turned on. Configure as many channels as you like.
   ntfy:
     server: "https://ntfy.sh"     # or your self-hosted ntfy server
-    topic: "radioscribe-alerts"
+    topic: "radioscribe-alerts"   # leave topic blank to disable ntfy
+  telegram:
+    enabled: false
+    bot_token: ""                 # from @BotFather (looks like 123456:ABC-DEF...)
+    chat_id: ""                   # numeric id of the chat/group the bot posts to
+  email:
+    enabled: false
+    smtp_host: ""                 # e.g. smtp.gmail.com
+    smtp_port: 587
+    use_tls: true                 # STARTTLS on port 587 (typical)
+    username: ""                  # SMTP login (often the full email address)
+    password: ""                  # SMTP password or app-specific password
+    from: ""                      # sender address (defaults to username if blank)
+    to: ""                        # recipient(s); comma- or space-separated for several
   rules:
     - name: "priority-keywords"
       enabled: true
@@ -91,3 +109,6 @@ features:
   editing_enabled: false  # let editor accounts correct a call's transcript and add notes,
                            # from the History page. Edits only affect the database/dashboard,
                            # not the original daily .txt logs.
+  personnel_enabled: false  # resolve a call's radio ID to a person's name (see the Personnel page)
+                             # for calls on talkgroups tagged in logging.team_talkgroups -- off by
+                             # default, and a no-op until you've built a roster and assigned radios.
