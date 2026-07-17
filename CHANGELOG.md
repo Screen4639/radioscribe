@@ -5,6 +5,48 @@ All notable changes to this project are documented here. Versioning follows
 config/log-format changes bump MAJOR, new features bump MINOR, fixes bump
 PATCH.
 
+## [2.4.0] - 2026-07-17
+
+### Added
+
+- Preferences page replacing the old Scan page (comment-preserving
+  ruamel.yaml edits): paths, capture, whisper, logging, talkgroups,
+  notifications, dashboard, and debug settings all in one place.
+- Persistent sidebar nav, PDF export on History (same filters as on-screen
+  search), a two-choice Shutdown (stop everything vs. close dashboard but
+  keep recording), hidden console windows by default, a Live feed sort
+  toggle, a Whisper model dropdown fix (added large-v3-turbo), an SDRTrunk
+  talkgroup-name importer, and a sidebar version-check badge.
+- Named session profiles: own database/recordings/logs per session,
+  switchable from a new Sessions page.
+- Optional multi-user login (`auth.enabled`, off by default): viewer/editor
+  roles, hashed passwords, CSRF protection, rate limiting, secure cookie
+  flags, and self-service account registration (a public request-access
+  form creates a disabled account that reveals nothing until an editor
+  approves it -- checked before any password comparison so a pending
+  account can't be used to test whether a password is correct).
+- Login rate limiting is now per-device (a cookie each browser carries)
+  with a looser per-IP backstop underneath, so one person's failed login
+  attempts no longer lock out everyone sharing an office network
+  connection, while brute-force protection against a single attacker is
+  unchanged.
+- Editable transcripts and per-call notes (History page, gated by role and
+  a feature toggle), flowing through to PDF export.
+- Personnel and radio-assignment tracking (new Personnel page): a roster of
+  people and radios in three kinds (permanent / semi-permanent / pool),
+  with the assigned person's name shown on Live/History in place of the
+  raw radio ID for talkgroups tagged "ours." A reassignment takes effect
+  immediately without restarting the live watcher, while past calls always
+  keep showing whoever actually held the radio at the time -- never
+  retroactively relabeled.
+- Alerts can now go out on multiple channels at once: the existing ntfy
+  push plus new Telegram and email (SMTP) options, configurable from
+  Preferences. One channel failing (bad token, mail server down) never
+  blocks the others.
+- Dormant map scaffolding (nullable latitude/longitude columns, a
+  Preferences toggle) for a future location data source -- inert today,
+  since no GPS data exists in this project's own SDRTrunk logs yet.
+
 ## [2.3.0] - 2026-07-15
 
 ### Added
