@@ -5,6 +5,21 @@ All notable changes to this project are documented here. Versioning follows
 config/log-format changes bump MAJOR, new features bump MINOR, fixes bump
 PATCH.
 
+## [2.4.1] - 2026-07-17
+
+### Fixed
+
+- Version History dialog appeared permanently open and unresponsive to
+  close (X button, click-outside, Escape) on every page load. The dialog's
+  overlay was correctly toggling its `hidden` state under the hood the
+  whole time, but a CSS rule (`display: flex` on `.modal-overlay`, with no
+  guard for the `hidden` attribute) overrode the browser's default
+  hidden-means-invisible behavior, so it stayed visually displayed
+  regardless. Also tied the service worker's cached-shell version to the
+  app version, so a browser that already cached an older release picks up
+  fixes like this one automatically instead of needing site data cleared
+  by hand.
+
 ## [2.4.0] - 2026-07-17
 
 ### Added

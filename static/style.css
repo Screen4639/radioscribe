@@ -133,6 +133,14 @@ body {
   z-index: 100;
   padding: 1rem;
 }
+.modal-overlay[hidden] {
+  /* An author-stylesheet `display` rule of equal specificity to the
+     UA stylesheet's `[hidden] { display: none }` wins by cascade origin
+     (author beats user-agent), so `display: flex` above otherwise keeps
+     this visible regardless of the hidden attribute/property -- this rule
+     restores the expected behavior. */
+  display: none;
+}
 
 .modal {
   background: var(--bg-alt);
