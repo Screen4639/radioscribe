@@ -5,6 +5,26 @@ All notable changes to this project are documented here. Versioning follows
 config/log-format changes bump MAJOR, new features bump MINOR, fixes bump
 PATCH.
 
+## [2.5.0] - 2026-07-18
+
+### Added
+
+- A third **admin** role, ranked above editor: admins can change any
+  account's role between viewer, editor, and admin from Preferences.
+  Editors keep every capability they already had; only role-changing
+  itself is admin-only, and the system always refuses to demote the
+  last remaining editor-or-admin account.
+- Near-live audio playback on the Live page: an on/off toggle (each
+  person's own browser remembers their choice, available at every role)
+  auto-plays each call's recorded clip as it arrives. This isn't a true
+  continuous stream -- the capture tool has no live audio pipe into
+  RadioScribe, only finished per-call files -- so playback trails the
+  same few seconds the transcript itself already does. Off by default;
+  turn it on with the new `features.audio_output_enabled` setting.
+- The "Shut down system" control moved out of Preferences and into the
+  sidebar, so it's reachable from every page instead of requiring a
+  trip to Preferences first.
+
 ## [2.4.1] - 2026-07-17
 
 ### Fixed
