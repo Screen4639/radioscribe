@@ -185,6 +185,9 @@
     return out;
   }
 
+  var AUDIO_ENABLED_KEY = "radioscribe.audioOutput";
+  var MAX_AUDIO_QUEUE = 20;
+
   function initLive() {
     var feed = document.getElementById("feed");
     var toggleBtn = document.getElementById("sort-toggle");
@@ -192,6 +195,48 @@
     var lastId = parseInt(feed.dataset.lastId, 10) || 0;
     var activeWindowSeconds = window.RS_ACTIVE_WINDOW_SECONDS || 60;
     var headerSilenceMinutes = window.RS_HEADER_SILENCE_MINUTES || 10;
+
+    var audioToggleBtn = document.getElementById("audio-toggle");
+    var audioPlayer = document.getElementById("live-audio-player");
+    var audioEnabled = audioToggleBtn && localStorage.getItem(AUDIO_ENABLED_KEY) === "on";
+    var audioQueue = [];
+
+    function updateAudioToggleLabel() {
+      audioToggleBtn.textContent = audioEnabled ? "Audio: On" : "Audio: Off";
+    }
+
+    function playNextAudio() {
+      if (!audioQueue.length) return;
+      var callId = audioQueue.shift();
+      audioPlayer.src = "/api/audio/" + callId;
+      audioPlayer.play().catch(function () {});
+    }
+
+    function enqueueAudio(callId) {
+      audioQueue.push(callId);
+      if (audioQueue.length > MAX_AUDIO_QUEUE) audioQueue.splice(0, audioQueue.length - MAX_AUDIO_QUEUE);
+      if (audioPlayer.paused) playNextAudio();
+    }
+
+    if (audioToggleBtn) {
+      updateAudioToggleLabel();
+      audioPlayer.addEventListener("ended", playNextAudio);
+      audioToggleBtn.addEventListener("click", function () {
+        audioEnabled = !audioEnabled;
+        localStorage.setItem(AUDIO_ENABLED_KEY, audioEnabled ? "on" : "off");
+        updateAudioToggleLabel();
+        if (audioEnabled && lastId) {
+          // A click is a user gesture -- priming playback here on the most
+          // recent call both confirms audio works and satisfies browsers'
+          // autoplay-permission requirement for the later programmatic
+          // plays triggered from poll().
+          audioQueue = [];
+          enqueueAudio(lastId);
+        } else {
+          audioQueue = [];
+        }
+      });
+    }
 
     var allCalls = [];
     try {
@@ -256,6 +301,9 @@
             renderAll();
             if (stickToBottom) window.scrollTo(0, document.body.scrollHeight);
             if (stickToTop) window.scrollTo(0, 0);
+            if (audioEnabled) {
+              data.calls.forEach(function (call) { enqueueAudio(call.id); });
+            }
           }
         })
         .catch(function () {})
@@ -694,13 +742,31 @@
       var row = document.createElement("div");
       row.className = "dynamic-row";
       row.dataset.username = username;
-      var label = document.createElement("span");
-      label.textContent = username + " (" + role + ")";
+
+      if (window.RS_CURRENT_ROLE === "admin") {
+        var label = document.createElement("span");
+        label.textContent = username;
+        var select = document.createElement("select");
+        select.className = "account-role-select";
+        ["viewer", "editor", "admin"].forEach(function (r) {
+          var opt = document.createElement("option");
+          opt.value = r;
+          opt.textContent = r.charAt(0).toUpperCase() + r.slice(1);
+          if (r === role) opt.selected = true;
+          select.appendChild(opt);
+        });
+        row.appendChild(label);
+        row.appendChild(select);
+      } else {
+        var staticLabel = document.createElement("span");
+        staticLabel.textContent = username + " (" + role + ")";
+        row.appendChild(staticLabel);
+      }
+
       var removeBtn = document.createElement("button");
       removeBtn.type = "button";
       removeBtn.className = "row-remove account-delete";
       removeBtn.textContent = "Remove";
-      row.appendChild(label);
       row.appendChild(removeBtn);
       accountList.appendChild(row);
       return row;
@@ -724,7 +790,39 @@
       });
     }
 
-    accountList.querySelectorAll(".dynamic-row").forEach(wireAccountDelete);
+    function wireAccountRoleSelect(row) {
+      var select = row.querySelector(".account-role-select");
+      if (!select) return;
+      select.addEventListener("change", function () {
+        var username = row.dataset.username;
+        var newRole = select.value;
+        var previousRole = select.dataset.previousRole || newRole;
+        fetch("/api/accounts/" + encodeURIComponent(username) + "/role", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role: newRole })
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            accountStatusEl.textContent = data.message || data.error || "";
+            if (data.error) {
+              select.value = previousRole;
+            } else {
+              select.dataset.previousRole = newRole;
+            }
+          })
+          .catch(function () {
+            accountStatusEl.textContent = "Request failed.";
+            select.value = previousRole;
+          });
+      });
+      select.dataset.previousRole = select.value;
+    }
+
+    accountList.querySelectorAll(".dynamic-row").forEach(function (row) {
+      wireAccountDelete(row);
+      wireAccountRoleSelect(row);
+    });
     if (pendingAccountList) {
       pendingAccountList.querySelectorAll(".dynamic-row").forEach(function (row) {
         wireAccountDelete(row);
@@ -739,7 +837,9 @@
               }
               var role = row.querySelector("span").textContent.match(/\(([^)]+)\)/);
               row.remove();
-              wireAccountDelete(addAccountRow(username, role ? role[1] : "viewer"));
+              var newRow = addAccountRow(username, role ? role[1] : "viewer");
+              wireAccountDelete(newRow);
+              wireAccountRoleSelect(newRow);
               accountStatusEl.textContent = data.message || "";
             })
             .catch(function () { accountStatusEl.textContent = "Request failed."; });
@@ -761,7 +861,9 @@
         .then(function (data) {
           accountStatusEl.textContent = data.message || data.error || "";
           if (!data.error) {
-            wireAccountDelete(addAccountRow(username.toLowerCase(), role));
+            var newRow = addAccountRow(username.toLowerCase(), role);
+            wireAccountDelete(newRow);
+            wireAccountRoleSelect(newRow);
             document.getElementById("p-new-username").value = "";
             document.getElementById("p-new-password").value = "";
           }
@@ -817,7 +919,8 @@
           "auth.enabled": document.getElementById("p-auth-enabled").checked,
           "features.map_enabled": document.getElementById("p-map-enabled").checked,
           "features.editing_enabled": document.getElementById("p-editing-enabled").checked,
-          "features.personnel_enabled": document.getElementById("p-personnel-enabled").checked
+          "features.personnel_enabled": document.getElementById("p-personnel-enabled").checked,
+          "features.audio_output_enabled": document.getElementById("p-audio-output-enabled").checked
         },
         talkgroups: collectTalkgroups(),
         notification_rules: collectRules(),
@@ -834,14 +937,19 @@
         .then(function (data) { saveStatusEl.textContent = data.error || data.message || ""; })
         .catch(function () { saveStatusEl.textContent = "Save failed."; });
     });
+  }
 
-    // ---- Shut down system ----
+  // ---- Shut down system -- lives in the sidebar (base.html), so it's on every page ----
+  function initShutdown() {
     var shutdownBtn = document.getElementById("shutdown-system");
+    if (!shutdownBtn) return;
+
     var shutdownZone = document.getElementById("shutdown-zone");
     var shutdownChoices = document.getElementById("shutdown-choices");
     var shutdownStopAllBtn = document.getElementById("shutdown-stop-all");
     var shutdownKeepRecordingBtn = document.getElementById("shutdown-keep-recording");
     var shutdownCancelBtn = document.getElementById("shutdown-cancel");
+    var shutdownStatusEl = document.getElementById("shutdown-status");
 
     function doShutdown(mode, confirmMessage) {
       if (!confirm(confirmMessage)) return;
@@ -853,8 +961,8 @@
         body: JSON.stringify({ mode: mode })
       })
         .then(function (r) { return r.json(); })
-        .then(function (data) { saveStatusEl.textContent = data.message || data.error || "Shutting down..."; })
-        .catch(function () { saveStatusEl.textContent = "Shutting down..."; });
+        .then(function (data) { shutdownStatusEl.textContent = data.message || data.error || "Shutting down..."; })
+        .catch(function () { shutdownStatusEl.textContent = "Shutting down..."; });
     }
 
     shutdownBtn.addEventListener("click", function () {
@@ -1132,4 +1240,5 @@
   if (window.RS_MODE === "preferences") initPreferences();
   if (window.RS_MODE === "sessions") initSessions();
   if (window.RS_MODE === "personnel") initPersonnel();
+  initShutdown();
 })();

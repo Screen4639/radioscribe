@@ -169,6 +169,8 @@
     <input type="checkbox" id="p-editing-enabled" {{ 'checked' if cfg.features.editing_enabled }}>
     <label for="p-personnel-enabled">Resolve radio IDs to personnel names</label>
     <input type="checkbox" id="p-personnel-enabled" {{ 'checked' if cfg.features.personnel_enabled }}>
+    <label for="p-audio-output-enabled">Enable live audio playback</label>
+    <input type="checkbox" id="p-audio-output-enabled" {{ 'checked' if cfg.features.audio_output_enabled }}>
   </div>
   <p class="prefs-hint">
     Map: dormant until a location data source is wired up for your setup -- nothing shows unless a
@@ -176,7 +178,9 @@
     login is off) can correct a transcript or add a note; edits update the dashboard/database only,
     not the original daily text logs. Personnel: manage the roster and radio assignments on the
     Personnel page (appears in the sidebar once this is on); only applies to talkgroups checked
-    "Ours" below.
+    "Ours" below. Audio playback: adds an on/off toggle to the Live page (each person's own
+    browser remembers their choice) that plays each call's recorded clip as it arrives -- not a
+    true continuous live stream, just near-real-time, same as the transcript's own delay.
   </p>
 </section>
 
@@ -239,7 +243,16 @@
   <div class="dynamic-list" id="account-list">
     {% for account in accounts %}
     <div class="dynamic-row" data-username="{{ account.username }}">
+      {% if current_role == 'admin' %}
+      <span>{{ account.username }}</span>
+      <select class="account-role-select">
+        <option value="viewer" {{ 'selected' if account.role == 'viewer' }}>Viewer</option>
+        <option value="editor" {{ 'selected' if account.role == 'editor' }}>Editor</option>
+        <option value="admin" {{ 'selected' if account.role == 'admin' }}>Admin</option>
+      </select>
+      {% else %}
       <span>{{ account.username }} ({{ account.role }})</span>
+      {% endif %}
       <button type="button" class="row-remove account-delete">Remove</button>
     </div>
     {% endfor %}
@@ -255,6 +268,7 @@
     <select id="p-new-role">
       <option value="viewer">Viewer (can look, can't change anything)</option>
       <option value="editor">Editor (full access)</option>
+      {% if current_role == 'admin' %}<option value="admin">Admin (full access + manage user roles)</option>{% endif %}
     </select>
   </div>
   <div class="scan-actions">
@@ -284,16 +298,6 @@
   <div class="scan-status" id="scan-status"></div>
   <pre class="scan-output" id="scan-output"></pre>
 </section>
-
-<div class="danger-zone" id="shutdown-zone">
-  <button type="button" id="shutdown-system" class="danger">Shut down system</button>
-  <span class="danger-note">Choose whether to stop everything, or just close the dashboard and keep recording.</span>
-</div>
-<div class="danger-zone" id="shutdown-choices" style="display:none;">
-  <button type="button" id="shutdown-stop-all" class="danger">Stop everything</button>
-  <button type="button" id="shutdown-keep-recording" class="danger">Close dashboard, keep recording</button>
-  <button type="button" id="shutdown-cancel" class="secondary">Cancel</button>
-</div>
 
 {% endblock %}
 {% block scripts %}

@@ -112,3 +112,6 @@ features:
   personnel_enabled: false  # resolve a call's radio ID to a person's name (see the Personnel page)
                              # for calls on talkgroups tagged in logging.team_talkgroups -- off by
                              # default, and a no-op until you've built a roster and assigned radios.
+  audio_output_enabled: false  # let the Live page serve/auto-play each call's recorded audio clip
+                                # as it comes in. Each viewer/editor/admin then has their own on/off
+                                # toggle on the Live page itself (stored per-browser).

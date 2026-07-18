@@ -1,14 +1,15 @@
 """Optional login system for the dashboard -- off by default (config.yaml's
 `auth.enabled: false`), for LAN-only single-user setups that don't want a
 login wall. When enabled, every route requires an account; a `role` of
-"editor" additionally unlocks mutating/administrative actions, while
-"viewer" can only look.
+"editor" additionally unlocks mutating/administrative actions, "admin" is
+an editor plus the ability to change any account's role, while "viewer"
+can only look.
 
-Deliberately small: two roles, no separate permissions table, accounts
-stored in a flat JSON file rather than the per-session SQLite database
-(an account isn't tied to which scanner session you're viewing). Password
-hashing and the session cookie itself lean entirely on Flask/Werkzeug,
-already a dependency -- no new package.
+Deliberately small: three roles ranked by ROLE_RANK below, no separate
+permissions table, accounts stored in a flat JSON file rather than the
+per-session SQLite database (an account isn't tied to which scanner
+session you're viewing). Password hashing and the session cookie itself
+lean entirely on Flask/Werkzeug, already a dependency -- no new package.
 """
 
 import functools
@@ -20,6 +21,8 @@ from pathlib import Path
 
 from flask import jsonify, redirect, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
+
+ROLE_RANK = {"viewer": 0, "editor": 1, "admin": 2}
 
 _RATE_LIMIT_WINDOW_SECONDS = 900  # 15 minutes, applies to both login buckets below
 
@@ -100,7 +103,7 @@ def find_user(app_root: Path, username: str) -> dict | None:
 
 
 def create_user(app_root: Path, username: str, password: str, role: str, enabled: bool = True) -> None:
-    if role not in ("viewer", "editor"):
+    if role not in ROLE_RANK:
         raise ValueError(f"Invalid role: {role!r}")
     username = username.strip().lower()
     with _users_lock:
@@ -154,6 +157,24 @@ def set_password(app_root: Path, username: str, new_password: str) -> bool:
         for user in users:
             if user["username"] == username:
                 user["password_hash"] = generate_password_hash(new_password)
+                save_users(app_root, users)
+                return True
+        return False
+
+
+def set_user_role(app_root: Path, username: str, new_role: str) -> bool:
+    """Changes an existing account's role. Callers (webapp.py) are
+    responsible for business-rule guards like not stranding the system
+    without an editor-or-above account left -- this just persists the
+    change, matching set_password's shape."""
+    if new_role not in ROLE_RANK:
+        raise ValueError(f"Invalid role: {new_role!r}")
+    username = username.strip().lower()
+    with _users_lock:
+        users = load_users(app_root)
+        for user in users:
+            if user["username"] == username:
+                user["role"] = new_role
                 save_users(app_root, users)
                 return True
         return False
@@ -234,11 +255,13 @@ def csrf_valid() -> bool:
 
 
 def require_role(role: str):
-    """Route decorator enforcing an elevated role (only "editor" is used
-    today) on top of the blanket "must be logged in" gate already applied
-    globally by webapp.py's before_request hook. A complete no-op when
-    `auth.enabled` is false (the default) -- reads that flag at request time,
-    not decoration time, so toggling it in Preferences takes effect without
+    """Route decorator enforcing a minimum role rank (see ROLE_RANK) on top
+    of the blanket "must be logged in" gate already applied globally by
+    webapp.py's before_request hook -- a session ranked at or above the
+    required role passes, so e.g. an admin transparently satisfies every
+    require_role("editor") gate too. A complete no-op when `auth.enabled`
+    is false (the default) -- reads that flag at request time, not
+    decoration time, so toggling it in Preferences takes effect without
     restarting the process."""
     def decorator(view):
         @functools.wraps(view)
@@ -247,9 +270,9 @@ def require_role(role: str):
             if not current_app.config["RS_CONFIG"].get("auth", {}).get("enabled", False):
                 return view(*args, **kwargs)
 
-            if session.get("role") != role:
+            if ROLE_RANK.get(session.get("role"), -1) < ROLE_RANK[role]:
                 if request.path.startswith("/api/"):
-                    return jsonify(error="This action requires an editor account"), 403
+                    return jsonify(error=f"This action requires a {role} account"), 403
                 return redirect(url_for("live"))
 
             return view(*args, **kwargs)

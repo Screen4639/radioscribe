@@ -95,6 +95,20 @@ body {
 }
 .link-button:hover { color: var(--accent); }
 
+.sidebar-shutdown {
+  padding-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.sidebar-shutdown button { width: 100%; }
+
+.sidebar-shutdown-status {
+  font-size: 0.75rem;
+  color: var(--text-dim);
+  margin: 0.3rem 0 0;
+}
+
 .sidebar-version {
   position: relative;
   padding-top: 0.75rem;

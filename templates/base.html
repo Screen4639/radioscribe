@@ -33,6 +33,17 @@
         </form>
       </div>
       {% endif %}
+      {% if not auth_enabled or current_role in ('editor', 'admin') %}
+      <div class="sidebar-shutdown" id="shutdown-zone">
+        <button type="button" id="shutdown-system" class="danger">Shut down</button>
+      </div>
+      <div class="sidebar-shutdown" id="shutdown-choices" style="display:none;">
+        <button type="button" id="shutdown-stop-all" class="danger">Stop everything</button>
+        <button type="button" id="shutdown-keep-recording" class="danger">Keep recording</button>
+        <button type="button" id="shutdown-cancel" class="secondary">Cancel</button>
+      </div>
+      <p class="sidebar-shutdown-status" id="shutdown-status"></p>
+      {% endif %}
       <div class="sidebar-version">
         <button type="button" id="version-badge" class="version-badge">
           v{{ version }}<span class="version-update-dot" id="version-update-dot" hidden></span>
@@ -64,6 +75,8 @@ window.RS_VERSION = {{ version | tojson }};
 window.RS_MAP_ENABLED = {{ 'true' if map_enabled else 'false' }};
 window.RS_EDITING_ENABLED = {{ 'true' if editing_enabled else 'false' }};
 window.RS_PERSONNEL_ENABLED = {{ 'true' if personnel_enabled else 'false' }};
+window.RS_AUDIO_OUTPUT_ENABLED = {{ 'true' if audio_output_enabled else 'false' }};
+window.RS_CURRENT_ROLE = {{ current_role | tojson }};
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/static/sw.js').catch(function () {});
 }

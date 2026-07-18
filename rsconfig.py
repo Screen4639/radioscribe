@@ -39,6 +39,7 @@ def load_config(path: str) -> dict:
     features.setdefault("map_enabled", False)
     features.setdefault("editing_enabled", False)
     features.setdefault("personnel_enabled", False)
+    features.setdefault("audio_output_enabled", False)
     logging_cfg = cfg.setdefault("logging", {})
     logging_cfg.setdefault("sdrtrunk_playlist_path", "")
     logging_cfg.setdefault("team_talkgroups", [])

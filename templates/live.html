@@ -4,6 +4,10 @@
 <div class="live-toolbar">
   <button type="button" id="clear-live-view" class="secondary">Clear view</button>
   <button type="button" id="sort-toggle" class="secondary"></button>
+  {% if audio_output_enabled %}
+  <button type="button" id="audio-toggle" class="secondary"></button>
+  <audio id="live-audio-player" style="display:none"></audio>
+  {% endif %}
 </div>
 <div id="feed" class="feed" data-last-id="{{ last_id }}">
   {% for call in calls %}

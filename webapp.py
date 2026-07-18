@@ -92,6 +92,7 @@ def inject_display_settings():
         "map_enabled": bool(features_cfg.get("map_enabled", False)),
         "editing_enabled": bool(features_cfg.get("editing_enabled", False)) and can_edit,
         "personnel_enabled": bool(features_cfg.get("personnel_enabled", False)),
+        "audio_output_enabled": bool(features_cfg.get("audio_output_enabled", False)),
     }
 
 
@@ -215,6 +216,27 @@ def api_live():
         prev_row=prev_row,
     )
     return jsonify(calls=display, last_id=display[-1]["id"] if display else since_id)
+
+
+@app.route("/api/audio/<int:call_id>")
+def api_audio(call_id):
+    """Serves a single call's recorded clip -- no require_role, just the
+    blanket login gate, so viewer/editor/admin can all listen. Only
+    reachable at all when features.audio_output_enabled is on (the Live
+    page doesn't render any player/toggle otherwise, and nothing stops a
+    hand-crafted request either, but there's nothing sensitive being
+    guarded here beyond the same login wall every other route already has)."""
+    conn = get_conn()
+    row = conn.execute("SELECT audio_file FROM calls WHERE id = ?", (call_id,)).fetchone()
+    if not row:
+        return jsonify(error="No such call."), 404
+
+    recordings_dir = Path(app.config["RS_CONFIG"]["paths"]["recordings_dir"]).resolve()
+    audio_path = (recordings_dir / row["audio_file"]).resolve()
+    if audio_path.parent != recordings_dir or not audio_path.is_file():
+        return jsonify(error="Audio file not found."), 404
+
+    return send_file(audio_path, conditional=True)
 
 
 @app.route("/history")
@@ -483,10 +505,12 @@ def api_accounts_create():
     username = (body.get("username") or "").strip()
     password = body.get("password") or ""
     role = body.get("role")
-    if not username or not password or role not in ("viewer", "editor"):
+    if not username or not password or role not in auth.ROLE_RANK:
         return jsonify(error="Username, password, and a valid role are required."), 400
     if len(password) < 8:
         return jsonify(error="Password must be at least 8 characters."), 400
+    if role == "admin" and session.get("role") != "admin":
+        return jsonify(error="Only admins can create admin accounts."), 403
 
     try:
         auth.create_user(app.config["RS_APP_ROOT"], username, password, role)
@@ -504,8 +528,10 @@ def api_accounts_delete(username):
     if not target:
         return jsonify(error="No such account."), 404
 
-    if target["role"] == "editor" and len([u for u in users if u["role"] == "editor"]) <= 1:
-        return jsonify(error="Can't delete the last editor account -- create another editor account first."), 400
+    if auth.ROLE_RANK.get(target["role"], -1) >= auth.ROLE_RANK["editor"]:
+        elevated = [u for u in users if auth.ROLE_RANK.get(u["role"], -1) >= auth.ROLE_RANK["editor"]]
+        if len(elevated) <= 1:
+            return jsonify(error="Can't delete the last editor/admin account -- create another one first."), 400
 
     auth.delete_user(app_root, username)
     return jsonify(message=f"Deleted account '{username}'.")
@@ -517,6 +543,30 @@ def api_accounts_approve(username):
     if not auth.approve_user(app.config["RS_APP_ROOT"], username):
         return jsonify(error="No such account."), 404
     return jsonify(message=f"Approved '{username}'.")
+
+
+@app.route("/api/accounts/<username>/role", methods=["POST"])
+@auth.require_role("admin")
+def api_accounts_set_role(username):
+    body = request.get_json(force=True, silent=True) or {}
+    new_role = body.get("role")
+    if new_role not in auth.ROLE_RANK:
+        return jsonify(error="Invalid role."), 400
+
+    app_root = app.config["RS_APP_ROOT"]
+    users = auth.load_users(app_root)
+    username = username.strip().lower()
+    target = next((u for u in users if u["username"] == username), None)
+    if not target:
+        return jsonify(error="No such account."), 404
+
+    if auth.ROLE_RANK.get(target["role"], -1) >= auth.ROLE_RANK["editor"] and auth.ROLE_RANK[new_role] < auth.ROLE_RANK["editor"]:
+        elevated = [u for u in users if auth.ROLE_RANK.get(u["role"], -1) >= auth.ROLE_RANK["editor"]]
+        if len(elevated) <= 1:
+            return jsonify(error="Can't demote the last editor/admin account -- promote another account first."), 400
+
+    auth.set_user_role(app_root, username, new_role)
+    return jsonify(message=f"Changed {username}'s role to {new_role}.")
 
 
 @app.route("/sessions")
@@ -887,7 +937,7 @@ def main():
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--version", action="version", version=f"RadioScribe {get_version()}")
     parser.add_argument("--create-user", metavar="USERNAME", help="Create a login account and exit (bootstrap the first account before turning auth.enabled on).")
-    parser.add_argument("--role", choices=("viewer", "editor"), default="editor", help="Role for --create-user (default: editor).")
+    parser.add_argument("--role", choices=("viewer", "editor", "admin"), default="editor", help="Role for --create-user (default: editor).")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
