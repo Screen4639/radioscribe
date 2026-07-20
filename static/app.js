@@ -1052,6 +1052,107 @@
   function initSessions() {
     var createBtn = document.getElementById("session-create");
     var statusEl = document.getElementById("session-status");
+    var nameInput = document.getElementById("s-new-name");
+    var folderInput = document.getElementById("s-new-folder");
+    var pathPreview = document.getElementById("s-full-path-preview");
+    var rootDisplay = document.getElementById("s-root-display");
+    var rootChangeBtn = document.getElementById("s-root-change");
+
+    var sessionsRoot = rootDisplay.textContent === "not set" ? null : rootDisplay.textContent;
+
+    function joinPath(root, leaf) {
+      return root.replace(/[\\/]+$/, "") + "/" + leaf.replace(/^[\\/]+/, "");
+    }
+
+    function updatePreview() {
+      var leaf = folderInput.value.trim();
+      if (!sessionsRoot) {
+        pathPreview.textContent = "-- pick a sessions folder above --";
+      } else if (!leaf) {
+        pathPreview.textContent = joinPath(sessionsRoot, "...");
+      } else {
+        pathPreview.textContent = joinPath(sessionsRoot, leaf);
+      }
+    }
+    folderInput.addEventListener("input", updatePreview);
+    updatePreview();
+
+    // ---- Popup folder browser (change the sessions folder) ----
+    var rootOverlay = document.getElementById("s-root-modal-overlay");
+    var rootCloseBtn = document.getElementById("s-root-modal-close");
+    var rootStatusEl = document.getElementById("s-root-status");
+    var sBreadcrumb = document.getElementById("s-breadcrumb");
+    var sFolderList = document.getElementById("s-folder-list");
+    var sUseFolderBtn = document.getElementById("s-use-folder");
+    var sCurrentPath = null;
+    var sIsDriveList = false;
+
+    function sBrowse(path) {
+      var url = "/api/browse" + (path ? "?path=" + encodeURIComponent(path) : "");
+      fetch(url)
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.error) {
+            sBreadcrumb.textContent = data.error;
+            return;
+          }
+          sCurrentPath = data.is_drive_list ? null : data.path;
+          sIsDriveList = data.is_drive_list;
+          sBreadcrumb.textContent = data.is_drive_list ? "This PC" : data.path;
+          sFolderList.innerHTML = "";
+
+          if (data.parent !== null && data.parent !== undefined) {
+            var up = document.createElement("div");
+            up.className = "folder-row folder-up";
+            up.textContent = ".. (up)";
+            up.addEventListener("click", function () { sBrowse(data.parent); });
+            sFolderList.appendChild(up);
+          }
+
+          data.folders.forEach(function (f) {
+            var row = document.createElement("div");
+            row.className = "folder-row";
+            row.textContent = f.name;
+            row.addEventListener("click", function () { sBrowse(f.path); });
+            sFolderList.appendChild(row);
+          });
+
+          sUseFolderBtn.disabled = sCurrentPath === null || sIsDriveList;
+        })
+        .catch(function () {});
+    }
+
+    rootChangeBtn.addEventListener("click", function () {
+      rootStatusEl.textContent = "";
+      rootOverlay.hidden = false;
+      sBrowse(sessionsRoot);
+    });
+    rootCloseBtn.addEventListener("click", function () { rootOverlay.hidden = true; });
+    rootOverlay.addEventListener("click", function (e) { if (e.target === rootOverlay) rootOverlay.hidden = true; });
+
+    sUseFolderBtn.addEventListener("click", function () {
+      if (!sCurrentPath) return;
+      sUseFolderBtn.disabled = true;
+      rootStatusEl.textContent = "Saving...";
+      fetch("/api/sessions/root", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: sCurrentPath })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          sUseFolderBtn.disabled = false;
+          if (data.error) {
+            rootStatusEl.textContent = data.error;
+            return;
+          }
+          sessionsRoot = data.path;
+          rootDisplay.textContent = sessionsRoot;
+          updatePreview();
+          rootOverlay.hidden = true;
+        })
+        .catch(function () { sUseFolderBtn.disabled = false; rootStatusEl.textContent = "Request failed."; });
+    });
 
     document.querySelectorAll(".session-activate").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -1074,12 +1175,17 @@
     });
 
     createBtn.addEventListener("click", function () {
-      var name = document.getElementById("s-new-name").value.trim();
-      var baseDir = document.getElementById("s-new-folder").value.trim();
-      if (!name || !baseDir) {
-        statusEl.textContent = "Name and folder are both required.";
+      var name = nameInput.value.trim();
+      var leaf = folderInput.value.trim();
+      if (!name || !leaf) {
+        statusEl.textContent = "Name and folder name are both required.";
         return;
       }
+      if (!sessionsRoot) {
+        statusEl.textContent = "Pick a sessions folder above first.";
+        return;
+      }
+      var baseDir = joinPath(sessionsRoot, leaf);
       createBtn.disabled = true;
       statusEl.textContent = "Creating...";
       fetch("/api/sessions", {

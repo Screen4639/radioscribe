@@ -31,11 +31,13 @@ def _sessions_path(config_path: str) -> Path:
 def _load_registry(config_path: str) -> dict:
     path = _sessions_path(config_path)
     if not path.exists():
-        return {"sessions": [], "active_id": None}
+        return {"sessions": [], "active_id": None, "sessions_root": None}
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        registry = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
-        return {"sessions": [], "active_id": None}
+        return {"sessions": [], "active_id": None, "sessions_root": None}
+    registry.setdefault("sessions_root", None)
+    return registry
 
 
 def _save_registry(config_path: str, registry: dict) -> None:
@@ -62,6 +64,7 @@ def ensure_default_session(config_path: str, cfg: dict) -> None:
             "last_used_at": now,
         }],
         "active_id": "default",
+        "sessions_root": None,
     }
     _save_registry(config_path, registry)
 
@@ -79,6 +82,16 @@ def get_session(config_path: str, session_id: str) -> dict | None:
         if s["id"] == session_id:
             return s
     return None
+
+
+def get_sessions_root(config_path: str) -> str | None:
+    return _load_registry(config_path).get("sessions_root")
+
+
+def set_sessions_root(config_path: str, path: str) -> None:
+    registry = _load_registry(config_path)
+    registry["sessions_root"] = path
+    _save_registry(config_path, registry)
 
 
 def _make_id(name: str, existing: list[dict]) -> str:

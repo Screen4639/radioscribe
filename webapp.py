@@ -582,7 +582,19 @@ def sessions_page():
         session_list=sessions.list_sessions(config_path),
         active_id=sessions.get_active_id(config_path),
         live_watcher_running=bool(pidlock.read_running_pid(_db_dir() / "live.pid")),
+        sessions_root=sessions.get_sessions_root(config_path),
     )
+
+
+@app.route("/api/sessions/root", methods=["POST"])
+@auth.require_role("editor")
+def api_sessions_set_root():
+    body = request.get_json(force=True, silent=True) or {}
+    path = (body.get("path") or "").strip()
+    if not path or not Path(path).is_dir():
+        return jsonify(error="That folder doesn't exist."), 400
+    sessions.set_sessions_root(app.config["RS_CONFIG_PATH"], path)
+    return jsonify(message="Sessions folder updated.", path=path)
 
 
 @app.route("/api/sessions", methods=["POST"])

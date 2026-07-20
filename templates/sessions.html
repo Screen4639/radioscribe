@@ -28,17 +28,40 @@
 <section class="prefs-section">
   <h2>Start a new session</h2>
   <div class="prefs-grid">
+    <label>Sessions folder</label>
+    <div>
+      <span id="s-root-display">{{ sessions_root or 'not set' }}</span>
+      <button type="button" id="s-root-change" class="secondary">Change...</button>
+    </div>
     <label for="s-new-name">Session name</label>
     <input type="text" id="s-new-name" placeholder="e.g. County Fire, Test Setup">
-    <label for="s-new-folder">Base folder</label>
-    <input type="text" id="s-new-folder" placeholder="C:/RadioScribe-Sessions/county-fire">
+    <label for="s-new-folder">New folder name</label>
+    <input type="text" id="s-new-folder" placeholder="county-fire">
   </div>
-  <p class="prefs-hint">A fresh, empty database and recordings/logs subfolders are created here. Previous sessions' history is untouched and not deleted.</p>
+  <p class="prefs-hint">A fresh, empty database and recordings/logs subfolders are created at <code id="s-full-path-preview">-- pick a sessions folder above --</code>. Previous sessions' history is untouched and not deleted.</p>
+
   <div class="scan-actions">
     <button type="button" id="session-create" class="secondary" {{ 'disabled' if live_watcher_running }}>Create and switch to it</button>
   </div>
   <p class="prefs-hint" id="session-status"></p>
 </section>
+
+<div class="modal-overlay" id="s-root-modal-overlay" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="s-root-modal-title">
+    <div class="modal-header">
+      <h2 id="s-root-modal-title">Choose sessions folder</h2>
+      <button type="button" class="modal-close" id="s-root-modal-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <div class="breadcrumb" id="s-breadcrumb"></div>
+      <div class="folder-list" id="s-folder-list"></div>
+      <div class="scan-actions">
+        <button type="button" id="s-use-folder" disabled>Use this folder</button>
+      </div>
+      <p class="prefs-hint" id="s-root-status"></p>
+    </div>
+  </div>
+</div>
 
 {% endblock %}
 {% block scripts %}
