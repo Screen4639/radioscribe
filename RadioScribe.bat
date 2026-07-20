@@ -25,13 +25,13 @@ ping -n 2 127.0.0.1 >nul
 start "" pythonw.exe webapp.py
 ping -n 3 127.0.0.1 >nul
 
-REM Cloudflare Tunnel -- remote access at radioscribe.sosendurance.com.
+REM Cloudflare Tunnel -- remote access at your configured tunnel hostname (see config.yml).
 REM Runs hidden via PowerShell (cloudflared.exe is a console app, so a plain
 REM "start" would pop a visible window); logs to cloudflared.log/.err.log
 REM next to the exe.
 tasklist /FI "IMAGENAME eq cloudflared.exe" 2>NUL | find /I "cloudflared.exe" >NUL
 if errorlevel 1 (
-    start "" powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath 'C:\Users\sherw\OneDrive\Apps\Cloudflare\cloudflared.exe' -ArgumentList 'tunnel','--config','C:\Users\sherw\OneDrive\Apps\Cloudflare\config.yml','run' -WorkingDirectory 'C:\Users\sherw\OneDrive\Apps\Cloudflare' -WindowStyle Hidden -RedirectStandardOutput 'C:\Users\sherw\OneDrive\Apps\Cloudflare\cloudflared.log' -RedirectStandardError 'C:\Users\sherw\OneDrive\Apps\Cloudflare\cloudflared.err.log'"
+    start "" powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath '%USERPROFILE%\OneDrive\Apps\Cloudflare\cloudflared.exe' -ArgumentList 'tunnel','--config','%USERPROFILE%\OneDrive\Apps\Cloudflare\config.yml','run' -WorkingDirectory '%USERPROFILE%\OneDrive\Apps\Cloudflare' -WindowStyle Hidden -RedirectStandardOutput '%USERPROFILE%\OneDrive\Apps\Cloudflare\cloudflared.log' -RedirectStandardError '%USERPROFILE%\OneDrive\Apps\Cloudflare\cloudflared.err.log'"
 )
 
 start "" http://localhost:8420

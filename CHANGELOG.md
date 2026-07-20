@@ -36,7 +36,7 @@ PATCH.
   needs a short leaf folder name -- no more typing or re-browsing a
   full path each time.
 - Cloudflare Tunnel now auto-launches alongside the dashboard from
-  both launchers, for remote access at radioscribe.sosendurance.com.
+  both launchers, for remote access at your configured tunnel hostname.
   Guarded against starting a duplicate instance, since cloudflared has
   no such check of its own.
 - iOS PWA polish: Apple home-screen metadata (status bar style,
