@@ -5,6 +5,27 @@ All notable changes to this project are documented here. Versioning follows
 config/log-format changes bump MAJOR, new features bump MINOR, fixes bump
 PATCH.
 
+## [2.7.0] - 2026-07-20
+
+### Added
+
+- Individual viewer accounts can now be granted access to the
+  **Personnel** page from Preferences > Accounts, independent of role --
+  no need to promote someone to editor just so they can look up who has
+  which radio.
+- A **"Let granted viewers link radios to people"** toggle in
+  Preferences > Features: when on, a viewer granted Personnel access can
+  assign/return/reassign radios themselves. Adding or removing a person
+  or a radio from the roster always stays editor+ only, regardless of
+  this toggle.
+- Radios can now have an optional **team/asset number** (the sticker
+  label on the physical radio) recorded alongside their real
+  over-the-air radio ID, editable from the Personnel page.
+- A search box on the Personnel page filters the roster and radio lists
+  by name, radio ID, or team number as you type.
+- A new **Person** filter on the History page narrows results to a
+  specific person's transmissions.
+
 ## [2.6.0] - 2026-07-20
 
 ### Added
