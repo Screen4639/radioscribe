@@ -18,4 +18,11 @@ ping -n 2 127.0.0.1 >nul
 start "RadioScribe Dashboard" cmd /k python webapp.py
 ping -n 3 127.0.0.1 >nul
 
+REM Cloudflare Tunnel -- remote access at radioscribe.sosendurance.com.
+REM Skipped if already running (cloudflared has no instance guard of its own).
+tasklist /FI "IMAGENAME eq cloudflared.exe" 2>NUL | find /I "cloudflared.exe" >NUL
+if errorlevel 1 (
+    start "RadioScribe Tunnel" cmd /k "C:\Users\sherw\OneDrive\Apps\Cloudflare\cloudflared.exe" tunnel --config "C:\Users\sherw\OneDrive\Apps\Cloudflare\config.yml" run
+)
+
 start "" http://localhost:8420
