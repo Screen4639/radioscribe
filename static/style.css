@@ -426,6 +426,7 @@ main { max-width: 900px; width: 100%; margin: 0 auto; padding: 1rem 1rem 2rem; f
 
 @media (max-width: 480px) {
   .call-row { flex-direction: column; gap: 0.1rem; }
+  .call-edit-btn { align-self: flex-start; }
   .brand { font-size: 0.95rem; }
 }
 
@@ -725,3 +726,52 @@ button.secondary:hover { border-color: var(--accent); }
   margin: 0.25rem 0 0;
 }
 .login-hint a { color: var(--accent); }
+
+/* ---- Smartphone polish: bigger touch targets, no iOS zoom-on-focus ----
+   Kept as one block at the end of the file so these selectors (several of
+   which repeat earlier ones at equal specificity) win the cascade inside
+   the media query regardless of where the originals are declared above. */
+@media (max-width: 700px) {
+  button, a, .link-button, .folder-row, .session-activate {
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  main { padding: 0.75rem 0.75rem 1.5rem; }
+
+  .sidebar nav a { padding: 0.7rem 0.75rem; font-size: 1rem; }
+
+  /* iOS Safari zooms the whole page on focus of a text input under 16px */
+  input[type="text"],
+  input[type="password"],
+  input[type="number"],
+  input[type="date"],
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  button {
+    padding-top: 0.65rem;
+    padding-bottom: 0.65rem;
+    font-size: 0.95rem;
+  }
+  .filters button, .filters select, .filters input { padding-top: 0.65rem; padding-bottom: 0.65rem; }
+  .pager button { padding: 0.65rem 1.1rem; }
+  .scan-actions button { padding: 0.65rem 1rem; }
+  .dynamic-row .row-remove, .dynamic-row button { padding-top: 0.55rem; padding-bottom: 0.55rem; }
+  .folder-row { padding: 0.75rem 0.9rem; }
+  .call-edit-btn { padding: 0.35rem 0.7rem; }
+  .modal-close { padding: 0.4rem 0.7rem; font-size: 1.6rem; }
+  .version-badge { padding: 0.6rem 0.7rem; }
+  button.secondary, button.danger { padding: 0.6rem 0.9rem; }
+
+  /* Stack label-above-field instead of a cramped two-column grid */
+  .prefs-grid {
+    grid-template-columns: 1fr;
+    gap: 0.3rem 0;
+  }
+  .prefs-grid label { margin-top: 0.85rem; }
+  .prefs-grid label:first-of-type { margin-top: 0; }
+  .prefs-grid input[type="checkbox"] { width: 22px; height: 22px; margin-top: 0.15rem; }
+}
