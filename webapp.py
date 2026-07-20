@@ -79,7 +79,10 @@ def inject_display_settings():
     logging_cfg = app.config["RS_CONFIG"]["logging"]
     features_cfg = app.config["RS_CONFIG"].get("features", {})
     auth_enabled = bool(app.config["RS_CONFIG"].get("auth", {}).get("enabled", False))
-    can_edit = (not auth_enabled) or session.get("role") == "editor"
+    # Rank-based, not "role == editor" -- an admin session must count as
+    # elevated everywhere an editor does (nav links, edit controls, etc.),
+    # matching how auth.require_role already treats them on the backend.
+    is_elevated = (not auth_enabled) or auth.ROLE_RANK.get(session.get("role"), -1) >= auth.ROLE_RANK["editor"]
     return {
         "show_radio_id": logging_cfg.get("show_radio_id", False),
         "active_window_seconds": logging_cfg["active_window_seconds"],
@@ -89,8 +92,9 @@ def inject_display_settings():
         "csrf_token": auth.generate_csrf_token() if auth_enabled else "",
         "current_username": session.get("user") if auth_enabled else None,
         "current_role": session.get("role") if auth_enabled else None,
+        "is_elevated": is_elevated,
         "map_enabled": bool(features_cfg.get("map_enabled", False)),
-        "editing_enabled": bool(features_cfg.get("editing_enabled", False)) and can_edit,
+        "editing_enabled": bool(features_cfg.get("editing_enabled", False)) and is_elevated,
         "personnel_enabled": bool(features_cfg.get("personnel_enabled", False)),
         "audio_output_enabled": bool(features_cfg.get("audio_output_enabled", False)),
     }
@@ -466,9 +470,9 @@ def api_save_preferences():
                     scalars[key] = scalars[key].replace("\\", "/")
 
             if scalars.get("auth.enabled") is True and not app.config["RS_CONFIG"].get("auth", {}).get("enabled", False):
-                editors = [u for u in auth.load_users(app.config["RS_APP_ROOT"]) if u["role"] == "editor"]
-                if not editors:
-                    return jsonify(error="Create at least one editor account below before turning login on -- "
+                elevated = [u for u in auth.load_users(app.config["RS_APP_ROOT"]) if auth.ROLE_RANK.get(u["role"], -1) >= auth.ROLE_RANK["editor"]]
+                if not elevated:
+                    return jsonify(error="Create at least one editor or admin account below before turning login on -- "
                                           "otherwise nobody could log back in."), 400
 
             configedit.update_scalars(config_path, scalars)

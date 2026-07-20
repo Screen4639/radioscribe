@@ -7,6 +7,7 @@
 <title>{% block title %}RadioScribe{% endblock %}</title>
 <link rel="manifest" href="/static/manifest.json">
 <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icons/icon-512.png">
 <link rel="stylesheet" href="/static/style.css">
 {% if auth_enabled %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
 </head>
@@ -17,9 +18,11 @@
     <nav>
       <a href="/" class="{{ 'active' if request.path == '/' else '' }}">Live</a>
       <a href="/history" class="{{ 'active' if request.path == '/history' else '' }}">History</a>
+      {% if is_elevated %}
       <a href="/preferences" class="{{ 'active' if request.path == '/preferences' else '' }}">Preferences</a>
       <a href="/sessions" class="{{ 'active' if request.path == '/sessions' else '' }}">Sessions</a>
-      {% if personnel_enabled and (not auth_enabled or current_role == 'editor') %}
+      {% endif %}
+      {% if personnel_enabled and is_elevated %}
       <a href="/personnel" class="{{ 'active' if request.path == '/personnel' else '' }}">Personnel</a>
       {% endif %}
     </nav>
@@ -33,7 +36,7 @@
         </form>
       </div>
       {% endif %}
-      {% if not auth_enabled or current_role in ('editor', 'admin') %}
+      {% if is_elevated %}
       <div class="sidebar-shutdown" id="shutdown-zone">
         <button type="button" id="shutdown-system" class="danger">Shut down</button>
       </div>
