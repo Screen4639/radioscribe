@@ -83,6 +83,10 @@ def inject_display_settings():
     # elevated everywhere an editor does (nav links, edit controls, etc.),
     # matching how auth.require_role already treats them on the backend.
     is_elevated = (not auth_enabled) or auth.ROLE_RANK.get(session.get("role"), -1) >= auth.ROLE_RANK["editor"]
+    # Personnel view access: editor+ always has it; otherwise only an account
+    # individually granted can_view_personnel (Preferences > Accounts) does.
+    personnel_access = is_elevated or bool(session.get("personnel_access"))
+    viewers_can_edit_radios = bool(features_cfg.get("viewers_can_edit_radios", False))
     return {
         "show_radio_id": logging_cfg.get("show_radio_id", False),
         "active_window_seconds": logging_cfg["active_window_seconds"],
@@ -96,6 +100,9 @@ def inject_display_settings():
         "map_enabled": bool(features_cfg.get("map_enabled", False)),
         "editing_enabled": bool(features_cfg.get("editing_enabled", False)) and is_elevated,
         "personnel_enabled": bool(features_cfg.get("personnel_enabled", False)),
+        "personnel_access": personnel_access,
+        "can_edit_radios": is_elevated or (viewers_can_edit_radios and personnel_access),
+        "viewers_can_edit_radios": viewers_can_edit_radios,
         "audio_output_enabled": bool(features_cfg.get("audio_output_enabled", False)),
     }
 
@@ -141,6 +148,7 @@ def login_page():
                 session.clear()  # never reuse a pre-login session id
                 session["user"] = user["username"]
                 session["role"] = user["role"]
+                session["personnel_access"] = bool(user.get("can_view_personnel", False))
                 next_path = request.args.get("next") or url_for("live")
                 resp = redirect(next_path)
                 if new_device:
@@ -247,7 +255,8 @@ def api_audio(call_id):
 def history():
     conn = get_conn()
     talkgroups = logstore.distinct_talkgroups(conn)
-    return render_template("history.html", talkgroups=talkgroups)
+    assigned_names = logstore.distinct_assigned_names(conn)
+    return render_template("history.html", talkgroups=talkgroups, assigned_names=assigned_names)
 
 
 @app.route("/api/history")
@@ -260,6 +269,7 @@ def api_history():
         date=request.args.get("date") or None,
         talkgroup_id=request.args.get("talkgroup") or None,
         keyword=request.args.get("keyword") or None,
+        person=request.args.get("person") or None,
         page=request.args.get("page", type=int, default=1),
         page_size=page_size,
     )
@@ -295,6 +305,7 @@ def api_history_export_pdf():
         date=request.args.get("date") or None,
         talkgroup_id=request.args.get("talkgroup") or None,
         keyword=request.args.get("keyword") or None,
+        person=request.args.get("person") or None,
     )
     logging_cfg = app.config["RS_CONFIG"]["logging"]
     display = logstore.compute_display(
@@ -412,7 +423,10 @@ def preferences_page():
     accounts = auth.load_users(app.config["RS_APP_ROOT"])
     return render_template(
         "preferences.html", cfg=app.config["RS_CONFIG"], autostart_registered=_autostart_registered(),
-        accounts=[{"username": u["username"], "role": u["role"]} for u in accounts if u.get("enabled", True)],
+        accounts=[
+            {"username": u["username"], "role": u["role"], "can_view_personnel": u.get("can_view_personnel", False)}
+            for u in accounts if u.get("enabled", True)
+        ],
         pending_accounts=[{"username": u["username"], "role": u["role"]} for u in accounts if not u.get("enabled", True)],
     )
 
@@ -549,6 +563,16 @@ def api_accounts_approve(username):
     return jsonify(message=f"Approved '{username}'.")
 
 
+@app.route("/api/accounts/<username>/personnel-access", methods=["POST"])
+@auth.require_role("editor")
+def api_accounts_set_personnel_access(username):
+    body = request.get_json(force=True, silent=True) or {}
+    allowed = bool(body.get("allowed"))
+    if not auth.set_personnel_access(app.config["RS_APP_ROOT"], username, allowed):
+        return jsonify(error="No such account."), 404
+    return jsonify(message="Granted personnel access." if allowed else "Revoked personnel access.")
+
+
 @app.route("/api/accounts/<username>/role", methods=["POST"])
 @auth.require_role("admin")
 def api_accounts_set_role(username):
@@ -632,7 +656,7 @@ def api_sessions_activate(session_id):
 
 
 @app.route("/personnel")
-@auth.require_role("editor")
+@auth.require_personnel_view()
 def personnel_page():
     roster = personnel.load_roster(app.config["RS_APP_ROOT"])
     person_names = {p["id"]: p["name"] for p in roster["personnel"]}
@@ -664,10 +688,20 @@ def api_radios_add():
     body = request.get_json(force=True, silent=True) or {}
     radio_id = (body.get("radio_id") or "").strip()
     kind = body.get("kind")
+    team_number = body.get("team_number") or None
     if not radio_id or kind not in ("permanent", "semi_permanent", "temporary"):
         return jsonify(error="A radio ID and a valid kind are required."), 400
-    personnel.add_radio(app.config["RS_APP_ROOT"], radio_id, kind)
+    personnel.add_radio(app.config["RS_APP_ROOT"], radio_id, kind, team_number=team_number)
     return jsonify(message=f"Added radio '{radio_id}'.")
+
+
+@app.route("/api/radios/<radio_id>/team-number", methods=["POST"])
+@auth.require_role("editor")
+def api_radios_set_team_number(radio_id):
+    body = request.get_json(force=True, silent=True) or {}
+    if not personnel.set_team_number(app.config["RS_APP_ROOT"], radio_id, body.get("team_number")):
+        return jsonify(error="No such radio."), 404
+    return jsonify(message="Saved.")
 
 
 @app.route("/api/radios/<radio_id>", methods=["DELETE"])
@@ -679,7 +713,7 @@ def api_radios_remove(radio_id):
 
 
 @app.route("/api/radios/<radio_id>/assign", methods=["POST"])
-@auth.require_role("editor")
+@auth.require_radio_edit()
 def api_radios_assign(radio_id):
     body = request.get_json(force=True, silent=True) or {}
     person_id = body.get("person_id") or None
@@ -692,7 +726,7 @@ def api_radios_assign(radio_id):
 
 
 @app.route("/api/radios/<radio_id>/return", methods=["POST"])
-@auth.require_role("editor")
+@auth.require_radio_edit()
 def api_radios_return(radio_id):
     if not personnel.return_radio(app.config["RS_APP_ROOT"], radio_id):
         return jsonify(error="No such radio."), 404
@@ -700,7 +734,7 @@ def api_radios_return(radio_id):
 
 
 @app.route("/api/radios/<radio_id>/reassign", methods=["POST"])
-@auth.require_role("editor")
+@auth.require_radio_edit()
 def api_radios_reassign(radio_id):
     """The deliberate, confirmation-gated path (gated in the UI, not here)
     for changing who a *permanent* radio belongs to."""

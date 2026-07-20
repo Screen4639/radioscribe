@@ -83,13 +83,31 @@ def remove_person(app_root: Path, person_id: str) -> bool:
         return True
 
 
-def add_radio(app_root: Path, radio_id: str, kind: str) -> None:
+def add_radio(app_root: Path, radio_id: str, kind: str, team_number: str | None = None) -> None:
     if kind not in _KINDS:
         raise ValueError(f"Invalid radio kind: {kind!r}")
     with _lock:
         roster = load_roster(app_root)
-        roster["radios"][radio_id] = {"kind": kind, "assigned_person_id": None, "assigned_guest_name": None}
+        roster["radios"][radio_id] = {
+            "kind": kind,
+            "assigned_person_id": None,
+            "assigned_guest_name": None,
+            "team_number": (team_number or "").strip() or None,
+        }
         save_roster(app_root, roster)
+
+
+def set_team_number(app_root: Path, radio_id: str, team_number: str | None) -> bool:
+    """Edits a radio's team/asset number (the sticker label) without
+    touching its assignment -- separate from the real over-the-air radio_id,
+    which is the roster's key and never changes."""
+    with _lock:
+        roster = load_roster(app_root)
+        if radio_id not in roster["radios"]:
+            return False
+        roster["radios"][radio_id]["team_number"] = (team_number or "").strip() or None
+        save_roster(app_root, roster)
+        return True
 
 
 def remove_radio(app_root: Path, radio_id: str) -> bool:

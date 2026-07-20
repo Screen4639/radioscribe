@@ -25,7 +25,7 @@
       <a href="/preferences" class="{{ 'active' if request.path == '/preferences' else '' }}">Preferences</a>
       <a href="/sessions" class="{{ 'active' if request.path == '/sessions' else '' }}">Sessions</a>
       {% endif %}
-      {% if personnel_enabled and is_elevated %}
+      {% if personnel_enabled and personnel_access %}
       <a href="/personnel" class="{{ 'active' if request.path == '/personnel' else '' }}">Personnel</a>
       {% endif %}
     </nav>

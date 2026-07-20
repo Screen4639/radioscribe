@@ -87,6 +87,7 @@ def load_users(app_root: Path) -> list[dict]:
         return []
     for user in users:
         user.setdefault("enabled", True)  # accounts created before this field existed are still active
+        user.setdefault("can_view_personnel", False)  # per-account grant, independent of role -- see set_personnel_access
     return users
 
 
@@ -175,6 +176,21 @@ def set_user_role(app_root: Path, username: str, new_role: str) -> bool:
         for user in users:
             if user["username"] == username:
                 user["role"] = new_role
+                save_users(app_root, users)
+                return True
+        return False
+
+
+def set_personnel_access(app_root: Path, username: str, allowed: bool) -> bool:
+    """Grants (or revokes) a viewer's individual access to the Personnel page --
+    independent of role, so an editor can hand this to one specific viewer
+    without promoting them. Same shape as set_user_role/set_password."""
+    username = username.strip().lower()
+    with _users_lock:
+        users = load_users(app_root)
+        for user in users:
+            if user["username"] == username:
+                user["can_view_personnel"] = bool(allowed)
                 save_users(app_root, users)
                 return True
         return False
@@ -276,5 +292,59 @@ def require_role(role: str):
                 return redirect(url_for("live"))
 
             return view(*args, **kwargs)
+        return wrapped
+    return decorator
+
+
+def require_personnel_view():
+    """Gate for *viewing* the Personnel page/roster: passes for editor+ as
+    usual, or for any account individually granted can_view_personnel (set
+    from Preferences by an editor/admin) -- independent of role rank. Grants
+    only visibility; see require_radio_edit for the separate, narrower gate
+    on actually linking a radio to a person."""
+    def decorator(view):
+        @functools.wraps(view)
+        def wrapped(*args, **kwargs):
+            from flask import current_app
+            if not current_app.config["RS_CONFIG"].get("auth", {}).get("enabled", False):
+                return view(*args, **kwargs)
+
+            rank = ROLE_RANK.get(session.get("role"), -1)
+            if rank >= ROLE_RANK["editor"] or session.get("personnel_access"):
+                return view(*args, **kwargs)
+
+            if request.path.startswith("/api/"):
+                return jsonify(error="You don't have access to personnel info"), 403
+            return redirect(url_for("live"))
+        return wrapped
+    return decorator
+
+
+def require_radio_edit():
+    """Gate for the *linking* actions (assign/return/reassign a radio) --
+    never roster administration (adding/removing a person or a radio, which
+    stays behind require_role("editor") unconditionally). Passes for editor+
+    as usual; otherwise only when features.viewers_can_edit_radios is on AND
+    this account was individually granted can_view_personnel -- a viewer
+    can't be given radio-linking without also being able to see the roster."""
+    def decorator(view):
+        @functools.wraps(view)
+        def wrapped(*args, **kwargs):
+            from flask import current_app
+            cfg = current_app.config["RS_CONFIG"]
+            if not cfg.get("auth", {}).get("enabled", False):
+                return view(*args, **kwargs)
+
+            rank = ROLE_RANK.get(session.get("role"), -1)
+            if rank >= ROLE_RANK["editor"]:
+                return view(*args, **kwargs)
+
+            viewers_can_edit = bool(cfg.get("features", {}).get("viewers_can_edit_radios", False))
+            if viewers_can_edit and session.get("personnel_access"):
+                return view(*args, **kwargs)
+
+            if request.path.startswith("/api/"):
+                return jsonify(error="This action requires an editor account"), 403
+            return redirect(url_for("live"))
         return wrapped
     return decorator

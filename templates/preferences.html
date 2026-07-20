@@ -169,6 +169,8 @@
     <input type="checkbox" id="p-editing-enabled" {{ 'checked' if cfg.features.editing_enabled }}>
     <label for="p-personnel-enabled">Resolve radio IDs to personnel names</label>
     <input type="checkbox" id="p-personnel-enabled" {{ 'checked' if cfg.features.personnel_enabled }}>
+    <label for="p-viewers-edit-radios">Let granted viewers link radios to people</label>
+    <input type="checkbox" id="p-viewers-edit-radios" {{ 'checked' if cfg.features.viewers_can_edit_radios }}>
     <label for="p-audio-output-enabled">Enable live audio playback</label>
     <input type="checkbox" id="p-audio-output-enabled" {{ 'checked' if cfg.features.audio_output_enabled }}>
   </div>
@@ -178,7 +180,10 @@
     login is off) can correct a transcript or add a note; edits update the dashboard/database only,
     not the original daily text logs. Personnel: manage the roster and radio assignments on the
     Personnel page (appears in the sidebar once this is on); only applies to talkgroups checked
-    "Ours" below. Audio playback: adds an on/off toggle to the Live page (each person's own
+    "Ours" below. Grant individual viewer accounts access to that page from Accounts below --
+    the toggle here additionally lets those specific viewers assign/return/reassign radios
+    themselves (never add or remove a person or radio -- that always stays editor+).
+    Audio playback: adds an on/off toggle to the Live page (each person's own
     browser remembers their choice) that plays each call's recorded clip as it arrives -- not a
     true continuous live stream, just near-real-time, same as the transcript's own delay.
   </p>
@@ -253,6 +258,10 @@
       {% else %}
       <span>{{ account.username }} ({{ account.role }})</span>
       {% endif %}
+      <label class="account-personnel-access-label">
+        <input type="checkbox" class="account-personnel-access" {{ 'checked' if account.can_view_personnel }}>
+        Personnel access
+      </label>
       <button type="button" class="row-remove account-delete">Remove</button>
     </div>
     {% endfor %}

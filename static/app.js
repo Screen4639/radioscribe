@@ -331,7 +331,8 @@
       return {
         date: document.getElementById("f-date").value,
         talkgroup: document.getElementById("f-talkgroup").value,
-        keyword: document.getElementById("f-keyword").value
+        keyword: document.getElementById("f-keyword").value,
+        person: document.getElementById("f-person").value
       };
     }
 
@@ -763,6 +764,15 @@
         row.appendChild(staticLabel);
       }
 
+      var accessLabel = document.createElement("label");
+      accessLabel.className = "account-personnel-access-label";
+      var accessCheckbox = document.createElement("input");
+      accessCheckbox.type = "checkbox";
+      accessCheckbox.className = "account-personnel-access";
+      accessLabel.appendChild(accessCheckbox);
+      accessLabel.appendChild(document.createTextNode("Personnel access"));
+      row.appendChild(accessLabel);
+
       var removeBtn = document.createElement("button");
       removeBtn.type = "button";
       removeBtn.className = "row-remove account-delete";
@@ -819,9 +829,33 @@
       select.dataset.previousRole = select.value;
     }
 
+    function wireAccountPersonnelAccess(row) {
+      var checkbox = row.querySelector(".account-personnel-access");
+      if (!checkbox) return;
+      checkbox.addEventListener("change", function () {
+        var username = row.dataset.username;
+        var allowed = checkbox.checked;
+        fetch("/api/accounts/" + encodeURIComponent(username) + "/personnel-access", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ allowed: allowed })
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            accountStatusEl.textContent = data.message || data.error || "";
+            if (data.error) checkbox.checked = !allowed;
+          })
+          .catch(function () {
+            accountStatusEl.textContent = "Request failed.";
+            checkbox.checked = !allowed;
+          });
+      });
+    }
+
     accountList.querySelectorAll(".dynamic-row").forEach(function (row) {
       wireAccountDelete(row);
       wireAccountRoleSelect(row);
+      wireAccountPersonnelAccess(row);
     });
     if (pendingAccountList) {
       pendingAccountList.querySelectorAll(".dynamic-row").forEach(function (row) {
@@ -840,6 +874,7 @@
               var newRow = addAccountRow(username, role ? role[1] : "viewer");
               wireAccountDelete(newRow);
               wireAccountRoleSelect(newRow);
+              wireAccountPersonnelAccess(newRow);
               accountStatusEl.textContent = data.message || "";
             })
             .catch(function () { accountStatusEl.textContent = "Request failed."; });
@@ -864,6 +899,7 @@
             var newRow = addAccountRow(username.toLowerCase(), role);
             wireAccountDelete(newRow);
             wireAccountRoleSelect(newRow);
+            wireAccountPersonnelAccess(newRow);
             document.getElementById("p-new-username").value = "";
             document.getElementById("p-new-password").value = "";
           }
@@ -920,6 +956,7 @@
           "features.map_enabled": document.getElementById("p-map-enabled").checked,
           "features.editing_enabled": document.getElementById("p-editing-enabled").checked,
           "features.personnel_enabled": document.getElementById("p-personnel-enabled").checked,
+          "features.viewers_can_edit_radios": document.getElementById("p-viewers-edit-radios").checked,
           "features.audio_output_enabled": document.getElementById("p-audio-output-enabled").checked
         },
         talkgroups: collectTalkgroups(),
@@ -1227,7 +1264,23 @@
       }).then(function (r) { return r.json(); });
     }
 
-    document.getElementById("person-add").addEventListener("click", function () {
+    var searchInput = document.getElementById("personnel-search");
+    if (searchInput) {
+      var filterableLists = ["person-list", "permanent-radio-list", "semi-radio-list", "temp-radio-list"]
+        .map(function (id) { return document.getElementById(id); })
+        .filter(Boolean);
+      searchInput.addEventListener("input", function () {
+        var needle = searchInput.value.trim().toLowerCase();
+        filterableLists.forEach(function (list) {
+          list.querySelectorAll(".dynamic-row").forEach(function (row) {
+            row.style.display = !needle || row.textContent.toLowerCase().indexOf(needle) !== -1 ? "" : "none";
+          });
+        });
+      });
+    }
+
+    var personAddBtn = document.getElementById("person-add");
+    if (personAddBtn) personAddBtn.addEventListener("click", function () {
       var name = document.getElementById("p-new-name").value.trim();
       var title = document.getElementById("p-new-title").value.trim();
       if (!name) { personStatus.textContent = "A name is required."; return; }
@@ -1254,11 +1307,14 @@
       });
     });
 
-    function addRadio(inputId, kind, buttonId) {
-      document.getElementById(buttonId).addEventListener("click", function () {
+    function addRadio(inputId, kind, buttonId, teamInputId) {
+      var button = document.getElementById(buttonId);
+      if (!button) return;
+      button.addEventListener("click", function () {
         var radioId = document.getElementById(inputId).value.trim();
+        var teamInput = teamInputId && document.getElementById(teamInputId);
         if (!radioId) { radioStatus.textContent = "A radio ID is required."; return; }
-        postJSON("/api/radios", { radio_id: radioId, kind: kind })
+        postJSON("/api/radios", { radio_id: radioId, kind: kind, team_number: teamInput ? teamInput.value.trim() : "" })
           .then(function (data) {
             if (data.error) { radioStatus.textContent = data.error; return; }
             window.location.reload();
@@ -1266,9 +1322,23 @@
           .catch(function () { radioStatus.textContent = "Request failed."; });
       });
     }
-    addRadio("p-new-permanent-id", "permanent", "permanent-radio-add");
-    addRadio("p-new-semi-id", "semi_permanent", "semi-radio-add");
-    addRadio("p-new-temp-id", "temporary", "temp-radio-add");
+    addRadio("p-new-permanent-id", "permanent", "permanent-radio-add", "p-new-permanent-team");
+    addRadio("p-new-semi-id", "semi_permanent", "semi-radio-add", "p-new-semi-team");
+    addRadio("p-new-temp-id", "temporary", "temp-radio-add", "p-new-temp-team");
+
+    document.querySelectorAll(".radio-team-save").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var row = btn.closest(".radio-row");
+        var radioId = row.dataset.id;
+        var teamNumber = row.querySelector(".radio-team-number").value.trim();
+        postJSON("/api/radios/" + encodeURIComponent(radioId) + "/team-number", { team_number: teamNumber })
+          .then(function (data) {
+            if (data.error) { radioStatus.textContent = data.error; return; }
+            window.location.reload();
+          })
+          .catch(function () { radioStatus.textContent = "Request failed."; });
+      });
+    });
 
     document.querySelectorAll(".radio-remove").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -1287,6 +1357,7 @@
     document.querySelectorAll(".radio-row[data-kind='semi_permanent'], .radio-row[data-kind='temporary']").forEach(function (row) {
       var targetSelect = row.querySelector(".radio-assign-target");
       var guestInput = row.querySelector(".radio-guest-name");
+      if (!targetSelect || !guestInput) return; // assign/return controls hidden -- this account can't link radios
       targetSelect.addEventListener("change", function () {
         guestInput.style.display = targetSelect.value === "guest" ? "" : "none";
       });
@@ -1325,7 +1396,9 @@
     });
 
     document.querySelectorAll(".radio-row[data-kind='permanent']").forEach(function (row) {
-      row.querySelector(".radio-reassign").addEventListener("click", function () {
+      var reassignBtn = row.querySelector(".radio-reassign");
+      if (!reassignBtn) return; // reassign hidden -- this account can't link radios
+      reassignBtn.addEventListener("click", function () {
         var radioId = row.dataset.id;
         var personId = row.querySelector(".radio-reassign-target").value;
         if (!personId) { radioStatus.textContent = "Pick who to reassign this radio to."; return; }
