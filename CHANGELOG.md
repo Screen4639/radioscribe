@@ -5,6 +5,24 @@ All notable changes to this project are documented here. Versioning follows
 config/log-format changes bump MAJOR, new features bump MINOR, fixes bump
 PATCH.
 
+## [2.6.0] - 2026-07-20
+
+### Added
+
+- A **sessions folder** setting on the Sessions page: pick a parent
+  folder once via a visual folder-browser popup (the same one
+  Preferences already used), and starting a new session then only
+  needs a short leaf folder name -- no more typing or re-browsing a
+  full path each time.
+- Cloudflare Tunnel now auto-launches alongside the dashboard from
+  both launchers, for remote access at radioscribe.sosendurance.com.
+  Guarded against starting a duplicate instance, since cloudflared has
+  no such check of its own.
+- iOS PWA polish: Apple home-screen metadata (status bar style,
+  title, touch icon) on every page including login/register, plus
+  bigger touch targets, no zoom-on-focus for text inputs, and a
+  single-column Preferences layout on phones (under 700px width).
+
 ## [2.5.0] - 2026-07-18
 
 ### Added
