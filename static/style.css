@@ -255,18 +255,86 @@ body {
 
 main { max-width: 900px; width: 100%; margin: 0 auto; padding: 1rem 1rem 2rem; flex: 1 1 auto; }
 
+.mobile-topbar { display: none; }
+.sidebar-backdrop { display: none; }
+
 @media (max-width: 700px) {
-  .layout { flex-direction: column; }
-  .sidebar {
-    position: static;
-    height: auto;
-    width: 100%;
-    border-right: none;
+  .layout { flex-direction: column; padding-top: 3rem; }
+
+  .mobile-topbar {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 3rem;
+    padding: 0 0.75rem;
+    background: var(--bg-alt);
     border-bottom: 1px solid var(--border);
+    z-index: 30;
   }
-  .sidebar { flex-direction: row; align-items: center; flex-wrap: wrap; }
-  .sidebar nav { flex-direction: row; flex-wrap: wrap; }
-  .sidebar-version { margin-top: 0; margin-left: auto; }
+  .mobile-topbar-brand {
+    font-weight: 600;
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+  .mobile-topbar-version {
+    font-weight: 400;
+    font-size: 0.75rem;
+    color: var(--text-dim);
+  }
+  .sidebar-toggle {
+    background: none;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.2rem;
+    cursor: pointer;
+  }
+  .sidebar-toggle span {
+    display: block;
+    width: 1.1rem;
+    height: 2px;
+    background: var(--text);
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.5);
+    z-index: 35;
+  }
+  .sidebar-backdrop[hidden] { display: none; }
+
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 100vh;
+    width: 240px;
+    max-width: 80vw;
+    border-right: 1px solid var(--border);
+    border-bottom: none;
+    flex-direction: column;
+    align-items: stretch;
+    flex-wrap: nowrap;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    z-index: 40;
+  }
+  .sidebar.open { transform: translateX(0); }
+  .sidebar nav { flex-direction: column; flex-wrap: nowrap; }
+  .sidebar-version { margin-top: 0.75rem; margin-left: 0; }
 }
 
 .live-toolbar {

@@ -15,8 +15,15 @@
 {% if auth_enabled %}<meta name="csrf-token" content="{{ csrf_token }}">{% endif %}
 </head>
 <body>
+<div class="mobile-topbar">
+  <button type="button" id="sidebar-toggle" class="sidebar-toggle" aria-label="Open menu" aria-expanded="false" aria-controls="sidebar">
+    <span></span><span></span><span></span>
+  </button>
+  <div class="mobile-topbar-brand">RadioScribe <span class="mobile-topbar-version">v{{ version }}</span></div>
+</div>
+<div class="sidebar-backdrop" id="sidebar-backdrop" hidden></div>
 <div class="layout">
-  <aside class="sidebar">
+  <aside class="sidebar" id="sidebar">
     <div class="brand">RadioScribe</div>
     <nav>
       <a href="/" class="{{ 'active' if request.path == '/' else '' }}">Live</a>

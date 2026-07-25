@@ -1019,6 +1019,35 @@
     });
   }
 
+  function initSidebarDrawer() {
+    var toggle = document.getElementById("sidebar-toggle");
+    var sidebar = document.getElementById("sidebar");
+    var backdrop = document.getElementById("sidebar-backdrop");
+    if (!toggle || !sidebar || !backdrop) return;
+
+    function close() {
+      sidebar.classList.remove("open");
+      backdrop.hidden = true;
+      toggle.setAttribute("aria-expanded", "false");
+    }
+    function open() {
+      sidebar.classList.add("open");
+      backdrop.hidden = false;
+      toggle.setAttribute("aria-expanded", "true");
+    }
+
+    toggle.addEventListener("click", function () {
+      if (sidebar.classList.contains("open")) close(); else open();
+    });
+    backdrop.addEventListener("click", close);
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && sidebar.classList.contains("open")) close();
+    });
+    sidebar.querySelectorAll("nav a").forEach(function (a) {
+      a.addEventListener("click", close);
+    });
+  }
+
   function initVersionBadge() {
     var badge = document.getElementById("version-badge");
     var dot = document.getElementById("version-update-dot");
@@ -1413,6 +1442,7 @@
     });
   }
 
+  initSidebarDrawer();
   initVersionBadge();
   if (window.RS_MODE === "live") initLive();
   if (window.RS_MODE === "history") initHistory();
