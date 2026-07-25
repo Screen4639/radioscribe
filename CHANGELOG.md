@@ -5,6 +5,15 @@ All notable changes to this project are documented here. Versioning follows
 config/log-format changes bump MAJOR, new features bump MINOR, fixes bump
 PATCH.
 
+## [2.8.0] - 2026-07-24
+
+### Changed
+
+- Scrubbed the personal Cloudflare Tunnel hostname and Windows username
+  out of tracked launcher scripts and the changelog, since the repo is
+  now public. Neither was a credential, but there was no reason to
+  publish them.
+
 ## [2.7.0] - 2026-07-20
 
 ### Added
