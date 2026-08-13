@@ -971,8 +971,104 @@
         body: JSON.stringify(payload)
       })
         .then(function (r) { return r.json(); })
-        .then(function (data) { saveStatusEl.textContent = data.error || data.message || ""; })
+        .then(function (data) {
+          saveStatusEl.textContent = data.error || data.message || "";
+          if (data.error) return;
+
+          if (data.download_needed) {
+            restartModalText.textContent = "Preferences saved. The new Whisper model isn't downloaded yet -- " +
+              "download it before restarting the live watcher.";
+            restartModalDownloadBtn.hidden = false;
+            restartModalRestartBtn.hidden = true;
+            restartModalOverlay.hidden = false;
+          } else if (data.restart_recommended && data.live_watcher_running) {
+            restartModalText.textContent = "Preferences saved. Some changes need the live watcher restarted to take effect.";
+            restartModalDownloadBtn.hidden = true;
+            restartModalRestartBtn.hidden = false;
+            restartModalOverlay.hidden = false;
+          }
+        })
         .catch(function () { saveStatusEl.textContent = "Save failed."; });
+    });
+
+    // ---- Restart-live-watcher / download-model prompt (shown after a Save that needs one) ----
+    var restartModalOverlay = document.getElementById("restart-modal-overlay");
+    var restartModalText = document.getElementById("restart-modal-text");
+    var restartModalProgress = document.getElementById("restart-modal-progress");
+    var restartModalDownloadBtn = document.getElementById("restart-modal-download");
+    var restartModalRestartBtn = document.getElementById("restart-modal-restart");
+    var downloadPollTimer = null;
+
+    function closeRestartModal() {
+      restartModalOverlay.hidden = true;
+      restartModalProgress.textContent = "";
+      if (downloadPollTimer) { clearInterval(downloadPollTimer); downloadPollTimer = null; }
+    }
+
+    document.getElementById("restart-modal-close").addEventListener("click", closeRestartModal);
+    document.getElementById("restart-modal-later").addEventListener("click", closeRestartModal);
+    restartModalOverlay.addEventListener("click", function (e) {
+      if (e.target === restartModalOverlay) closeRestartModal();
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !restartModalOverlay.hidden) closeRestartModal();
+    });
+
+    restartModalRestartBtn.addEventListener("click", function () {
+      restartModalRestartBtn.disabled = true;
+      restartModalProgress.textContent = "Restarting -- this can take a few seconds while it's verified...";
+      fetch("/api/restart-live", { method: "POST" })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          saveStatusEl.textContent = data.error || data.message || "";
+          restartModalRestartBtn.disabled = false;
+          closeRestartModal();
+        })
+        .catch(function () {
+          saveStatusEl.textContent = "Restart failed.";
+          restartModalRestartBtn.disabled = false;
+          closeRestartModal();
+        });
+    });
+
+    restartModalDownloadBtn.addEventListener("click", function () {
+      restartModalDownloadBtn.disabled = true;
+      restartModalProgress.textContent = "Starting download...";
+      fetch("/api/download-model", { method: "POST" })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.error) {
+            restartModalProgress.textContent = data.error;
+            restartModalDownloadBtn.disabled = false;
+            return;
+          }
+          downloadPollTimer = setInterval(function () {
+            fetch("/api/download-model/status")
+              .then(function (r) { return r.json(); })
+              .then(function (status) {
+                if (status.state === "running") {
+                  restartModalProgress.textContent = "Downloading and verifying model -- this can take a while " +
+                    "on a large model; safe to leave this open.";
+                  return;
+                }
+                clearInterval(downloadPollTimer);
+                downloadPollTimer = null;
+                restartModalDownloadBtn.disabled = false;
+                if (status.state === "done") {
+                  restartModalText.textContent = "Model downloaded and verified.";
+                  restartModalProgress.textContent = "You can restart the live watcher now.";
+                  restartModalDownloadBtn.hidden = true;
+                  restartModalRestartBtn.hidden = false;
+                } else {
+                  restartModalProgress.textContent = "Download failed -- check logs/download_latest.log for details.";
+                }
+              });
+          }, 2000);
+        })
+        .catch(function () {
+          restartModalProgress.textContent = "Failed to start download.";
+          restartModalDownloadBtn.disabled = false;
+        });
     });
   }
 

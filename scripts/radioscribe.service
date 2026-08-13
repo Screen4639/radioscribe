@@ -11,6 +11,9 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/radioscribe
+# RadioScribe never needs the internet after the Whisper model has been
+# downloaded once (see: python3 radioscribe.py --download-model).
+Environment=HF_HUB_OFFLINE=1
 ExecStart=/usr/bin/python3 radioscribe.py --config config.yaml
 Restart=always
 RestartSec=5

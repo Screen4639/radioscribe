@@ -7,6 +7,7 @@ is selected via config.yaml's `capture.plugin` (see plugins/).
 """
 
 import argparse
+import hashlib
 import logging
 import logging.handlers
 import os
@@ -18,6 +19,7 @@ import time
 from pathlib import Path
 
 from faster_whisper import WhisperModel
+from faster_whisper.utils import download_model as fw_download_model
 
 import location
 import logstore
@@ -33,6 +35,37 @@ log = logging.getLogger("radioscribe")
 
 POLL_INTERVAL_SECONDS = 2
 FILE_STABLE_SECONDS = 2  # a file must not change size for this long before we read it
+
+# Populate by running `python radioscribe.py --download-model --print-hashes`
+# once against a download you trust, then pasting the printed dict entry
+# here. An empty/missing entry for a model just skips integrity
+# verification (with a warning) rather than pretending to secure it --
+# never invent a hash here.
+#
+# large-v3-turbo pinned 2026-08-05: model.bin/tokenizer.json/vocabulary.json
+# were fetched by hand via a browser (the automated/proxied path had been
+# repeatedly stalling or returning 403s on exactly these two small files --
+# see CHANGELOG/memory of the 2026-08-03 incident). model.bin's hash below
+# independently matches the content hash huggingface_hub itself recorded
+# for this blob during the earlier failed automated attempts (visible in
+# its .incomplete cache filenames), which is real corroborating evidence
+# the manually-downloaded file is genuine, not substituted.
+_PINNED_MODEL_HASHES: dict[str, dict[str, str]] = {
+    "large-v3-turbo": {
+        "config.json": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
+        "model.bin": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
+        "preprocessor_config.json": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+        "tokenizer.json": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+        "vocabulary.json": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+    },
+}
+
+
+class ModelNotCachedError(RuntimeError):
+    """Raised by load_whisper_model() when the configured model isn't fully
+    present in the local cache. Live and batch mode never download -- see
+    download_and_verify_model() / --download-model, the only code path
+    allowed to reach the network for model files."""
 
 
 def is_hallucination(transcript: str, phrases: list) -> bool:
@@ -269,14 +302,135 @@ def wait_for_recordings_dir(recordings_dir: Path, retry_seconds: int = 10) -> No
 
 
 def load_whisper_model(cfg: dict) -> WhisperModel:
-    log.info("Loading faster-whisper model '%s' (%s/%s)...",
-              cfg["whisper"]["model"], cfg["whisper"]["device"], cfg["whisper"]["compute_type"])
-    return WhisperModel(
-        cfg["whisper"]["model"],
-        device=cfg["whisper"]["device"],
-        compute_type=cfg["whisper"]["compute_type"],
+    """Loads the configured Whisper model from the local cache only -- this
+    never touches the network. If the model isn't fully cached (first run,
+    a cleared/changed whisper_model_dir, or an interrupted prior download),
+    raises ModelNotCachedError instead of silently falling back to a
+    download: a network hiccup here must never block the live watcher or a
+    batch run, since faster_whisper/huggingface_hub has no timeout of its
+    own and this used to be able to hang for the rest of the process's life
+    (see CHANGELOG). Use --download-model to fetch/verify the model."""
+    whisper_cfg = cfg["whisper"]
+    try:
+        model = WhisperModel(
+            whisper_cfg["model"],
+            device=whisper_cfg["device"],
+            compute_type=whisper_cfg["compute_type"],
+            download_root=cfg["paths"]["whisper_model_dir"],
+            local_files_only=True,
+        )
+    except Exception as exc:
+        raise ModelNotCachedError(
+            f"Whisper model '{whisper_cfg['model']}' is not fully downloaded to "
+            f"{cfg['paths']['whisper_model_dir']}. Run 'python radioscribe.py "
+            f"--download-model' to fetch and verify it, then start RadioScribe again."
+        ) from exc
+    log.info("Loaded Whisper model '%s' from local cache (no network used)", whisper_cfg["model"])
+    return model
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _hash_model_files(model_dir: Path) -> dict:
+    """sha256 of every regular file in a resolved model snapshot directory
+    (model.bin, tokenizer.json, vocabulary.json, config.json,
+    preprocessor_config.json), keyed by filename."""
+    return {
+        f.name: _sha256_file(f)
+        for f in sorted(model_dir.iterdir())
+        if f.is_file()
+    }
+
+
+def _verify_model_integrity(model_dir: Path, model_name: str) -> None:
+    """Checked against a hash pinned in this file (_PINNED_MODEL_HASHES),
+    never against a hash fetched over the same network the download just
+    used -- that would defend against nothing. Skips (with a warning),
+    rather than fails, when no pin exists yet for this model."""
+    pinned = _PINNED_MODEL_HASHES.get(model_name)
+    if not pinned:
+        log.warning(
+            "No pinned checksum recorded for model '%s' -- skipping integrity "
+            "verification. Run --download-model --print-hashes and pin the "
+            "printed values in _PINNED_MODEL_HASHES once you trust this download.",
+            model_name,
+        )
+        return
+
+    actual = _hash_model_files(model_dir)
+    mismatches = {
+        name: {"expected": expected, "actual": actual.get(name, "<missing>")}
+        for name, expected in pinned.items()
+        if actual.get(name) != expected
+    }
+    if mismatches:
+        raise RuntimeError(
+            f"Model '{model_name}' failed integrity verification against the pinned "
+            f"checksum -- refusing to use it. Mismatched file(s): {mismatches}. This "
+            f"could mean a corrupted download or a tampered network path; don't retry "
+            f"blindly, and don't remove the pin to work around this."
+        )
+    log.info("Verified %d model file(s) against pinned checksums for '%s'", len(pinned), model_name)
+
+
+def download_and_verify_model(cfg: dict, print_hashes: bool = False) -> None:
+    """The only code path in RadioScribe allowed to reach the network for
+    model files. Downloads (or, if already fully cached, just verifies) the
+    configured Whisper model, checks it against a pinned checksum, and does
+    a final load to confirm ctranslate2 can actually use it."""
+    whisper_cfg = cfg["whisper"]
+    model_name = whisper_cfg["model"]
+
+    log.info("Downloading/verifying Whisper model '%s' from Hugging Face Hub "
+              "(this needs network access)...", model_name)
+    model_dir = Path(fw_download_model(
+        model_name,
+        local_files_only=False,
+        cache_dir=cfg["paths"]["whisper_model_dir"],
+    ))
+    log.info("Download complete: %s", model_dir)
+
+    if print_hashes:
+        hashes = _hash_model_files(model_dir)
+        print(f"_PINNED_MODEL_HASHES[{model_name!r}] = {hashes!r}")
+        log.info("Printed hashes for '%s' -- pin them in _PINNED_MODEL_HASHES if you trust this download.", model_name)
+        return
+
+    _verify_model_integrity(model_dir, model_name)
+
+    # Confirm it actually loads via the same offline path load_whisper_model()
+    # uses, so a successful --download-model run is a real guarantee the next
+    # live/batch start will succeed with no network access.
+    WhisperModel(
+        model_name,
+        device=whisper_cfg["device"],
+        compute_type=whisper_cfg["compute_type"],
         download_root=cfg["paths"]["whisper_model_dir"],
+        local_files_only=True,
     )
+    log.info("Model '%s' downloaded and verified -- RadioScribe can now start fully offline.", model_name)
+
+
+def _load_model_or_notify(cfg: dict) -> WhisperModel:
+    """Wraps load_whisper_model() so a missing/incomplete model -- the
+    2026-08-03 failure mode -- is always logged AND pushed through the
+    notification channels, not just left for someone to notice by reading
+    the log after the fact. Shared by watch_recordings() and run_batch()."""
+    try:
+        return load_whisper_model(cfg)
+    except ModelNotCachedError as exc:
+        log.error(str(exc))
+        try:
+            notifier.notify_system_alert(cfg["notifications"], "RadioScribe startup failed", str(exc))
+        except Exception:
+            log.exception("Failed to send startup-failure notification")
+        raise
 
 
 def watch_recordings(cfg: dict, plugin: CapturePlugin, app_root: Path | None = None) -> None:
@@ -285,7 +439,7 @@ def watch_recordings(cfg: dict, plugin: CapturePlugin, app_root: Path | None = N
 
     conn = logstore.connect(cfg["paths"]["db_path"])
     log_writer = LogWriter(cfg["paths"]["logs_dir"], cfg["logging"], conn)
-    model = load_whisper_model(cfg)
+    model = _load_model_or_notify(cfg)
 
     seen = logstore.known_audio_files(conn)
     log.info("Watching %s for new recordings (%s)...", recordings_dir, plugin.name)
@@ -320,7 +474,7 @@ def run_batch(cfg: dict, plugin: CapturePlugin, batch_dir: Path, check_stability
 
     conn = logstore.connect(cfg["paths"]["db_path"])
     log_writer = LogWriter(cfg["paths"]["logs_dir"], cfg["logging"], conn)
-    model = load_whisper_model(cfg)
+    model = _load_model_or_notify(cfg)
 
     seen = logstore.known_audio_files(conn)
     files = sorted(p for p in batch_dir.glob(plugin.file_glob) if p.name not in seen)
@@ -378,6 +532,18 @@ def main():
         help="Skip waiting for each file's size to stabilize before reading it. Only safe if --batch-dir "
              "is a genuinely static archive, not a folder a capture tool might still be writing to.",
     )
+    parser.add_argument(
+        "--download-model", action="store_true",
+        help="Download (or verify) the configured whisper.model from Hugging Face Hub, then exit. "
+             "This is the only RadioScribe invocation that touches the network for model files -- "
+             "live and batch mode always run fully offline against the local model cache and fail "
+             "immediately (instead of downloading) if it's missing or incomplete.",
+    )
+    parser.add_argument(
+        "--print-hashes", action="store_true",
+        help="With --download-model, print a _PINNED_MODEL_HASHES entry for the downloaded model "
+             "instead of verifying/loading it. Only pin the output if you trust this download.",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -389,6 +555,15 @@ def main():
     fallback_logs_dir = Path(__file__).parent / "logs"
     bootstrap_handler = add_diagnostics_file_handler(fallback_logs_dir)
     log.info("RadioScribe %s starting up", get_version())
+
+    # HF_HUB_OFFLINE must be set in the environment before this process (and
+    # therefore before huggingface_hub is imported) starts -- it's read into
+    # a module-level constant at import time, so setting it later in-process
+    # would silently do nothing. Logging what was actually observed means a
+    # launcher script that's missing this ends up in the log instead of the
+    # guarantee just quietly not existing.
+    log.info("HF_HUB_OFFLINE observed as: %s (set this in the launcher/supervisor script's "
+              "environment, not in Python, if it's missing here)", os.environ.get("HF_HUB_OFFLINE", "<unset>"))
 
     try:
         cfg = load_config(args.config)
@@ -406,6 +581,39 @@ def main():
     elif bootstrap_handler is None:
         add_diagnostics_file_handler(real_logs_dir)
 
+    # PID paths are needed by --download-model too (mutual exclusion against
+    # a running live watcher/batch scan), so compute them before the
+    # capture-plugin block below -- --download-model doesn't need a plugin
+    # at all and shouldn't fail on an unrelated/unimplemented one.
+    db_dir = Path(cfg["paths"]["db_path"]).parent
+    live_pid_path = db_dir / "live.pid"
+    batch_pid_path = db_dir / "batch.pid"
+    download_pid_path = db_dir / "download.pid"
+
+    if args.download_model:
+        running = pidlock.read_running_pid(live_pid_path)
+        if running:
+            log.error("The live watcher (PID %d) is running -- stop it before downloading a model", running)
+            sys.exit(1)
+        running = pidlock.read_running_pid(batch_pid_path)
+        if running:
+            log.error("A batch scan (PID %d) is running -- wait for it to finish before downloading a model", running)
+            sys.exit(1)
+        running = pidlock.read_running_pid(download_pid_path)
+        if running:
+            log.error("A model download (PID %d) is already running", running)
+            sys.exit(1)
+
+        pidlock.write_pid(download_pid_path)
+        try:
+            download_and_verify_model(cfg, print_hashes=args.print_hashes)
+        except Exception:
+            log.exception("Model download/verification failed")
+            sys.exit(1)
+        finally:
+            pidlock.remove_pid(download_pid_path)
+        sys.exit(0)
+
     try:
         plugin_cls = plugins.get_plugin(cfg["capture"]["plugin"])
     except ValueError:
@@ -420,10 +628,6 @@ def main():
     # both would load a separate whisper model and compete for the same CPU
     # cores. Enforced here (not just in whatever triggers a scan) so it holds
     # whether batch mode is started from the dashboard, the CLI, or a script.
-    db_dir = Path(cfg["paths"]["db_path"]).parent
-    live_pid_path = db_dir / "live.pid"
-    batch_pid_path = db_dir / "batch.pid"
-
     if args.batch:
         running = pidlock.read_running_pid(live_pid_path)
         if running:
@@ -439,6 +643,10 @@ def main():
         pidlock.write_pid(batch_pid_path)
         try:
             run_batch(cfg, plugin, batch_dir, check_stability=not args.no_stability_check, app_root=app_root)
+        except ModelNotCachedError:
+            # Already logged and notified inside _load_model_or_notify() --
+            # just exit cleanly instead of an uncaught-exception traceback.
+            sys.exit(1)
         finally:
             pidlock.remove_pid(batch_pid_path)
         sys.exit(0)

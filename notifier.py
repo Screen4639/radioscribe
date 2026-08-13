@@ -47,6 +47,16 @@ def maybe_notify(notif_cfg: dict, talkgroup_name: str, talkgroup_id: str, transc
             return  # one match is enough; don't send duplicates for overlapping rules
 
 
+def notify_system_alert(notif_cfg: dict, title: str, body: str) -> None:
+    """Send an operational alert (startup failure, heartbeat stall, etc.)
+    straight to every enabled channel, bypassing the call-matching rules
+    above -- these aren't calls, they're alerts about RadioScribe itself,
+    and should always go out whenever notifications are configured."""
+    if not notif_cfg.get("enabled"):
+        return
+    _dispatch(notif_cfg, title, body)
+
+
 def _dispatch(notif_cfg: dict, title: str, body: str) -> None:
     """Send the alert to every enabled channel. Each is isolated so one
     misconfigured channel can't suppress the others."""

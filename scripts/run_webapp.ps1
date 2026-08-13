@@ -4,6 +4,14 @@
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+# webapp.py itself never loads a Whisper model, but it spawns
+# radioscribe.py --batch / --download-model as subprocesses (Scan page,
+# Preferences model-download action) which do -- default those to offline
+# too, same reasoning as run_radioscribe.ps1. The one subprocess that must
+# actually reach the network (--download-model) clears this explicitly when
+# it's spawned; see webapp.py.
+$env:HF_HUB_OFFLINE = "1"
+
 $logDir = Join-Path $root "logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $supervisorLog = Join-Path $logDir "supervisor_webapp.log"

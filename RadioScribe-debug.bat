@@ -12,6 +12,10 @@ REM console window instead of launching a duplicate capture-tool instance.
 
 cd /d "%~dp0"
 
+REM See RadioScribe.bat for why this must be set here, before the process
+REM starts, rather than inside radioscribe.py itself.
+set HF_HUB_OFFLINE=1
+
 start "RadioScribe Pipeline" cmd /k python radioscribe.py
 ping -n 2 127.0.0.1 >nul
 

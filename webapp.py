@@ -27,11 +27,13 @@ import configedit
 import historyexport
 import livecontrol
 import logstore
+import modeldownload
 import personnel
 import pidlock
 import scanjobs
 import sdrtrunk_aliases
 import sessions
+import whisper_models
 from rsconfig import get_version, load_config
 
 DAILY_LOG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.log$")
@@ -433,6 +435,63 @@ def preferences_page():
 
 _PATH_KEYS = ("paths.recordings_dir", "paths.logs_dir")
 
+# Sections radioscribe.py (the live watcher) reads at startup and keeps in
+# memory for its whole run -- a change here needs a live-watcher restart to
+# take effect. dashboard/features/auth/debug are dashboard-only and don't
+# need one.
+_LIVE_WATCHER_SCALAR_PREFIXES = ("paths.", "capture.", "whisper.", "logging.", "notifications.")
+
+
+def _get_dotted(data: dict, dotted_key: str):
+    node = data
+    for part in dotted_key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def _live_watcher_restart_needed(old_cfg: dict, body: dict) -> bool:
+    scalars = body.get("scalars") or {}
+    for key, value in scalars.items():
+        if key.startswith(_LIVE_WATCHER_SCALAR_PREFIXES) and _get_dotted(old_cfg, key) != value:
+            return True
+
+    talkgroups = body.get("talkgroups")
+    if talkgroups is not None:
+        old = {str(k): str(v) for k, v in (old_cfg.get("logging", {}).get("talkgroups") or {}).items()}
+        new = {str(k): str(v) for k, v in talkgroups.items()}
+        if old != new:
+            return True
+
+    rules = body.get("notification_rules")
+    if rules is not None and rules != (old_cfg.get("notifications", {}).get("rules") or []):
+        return True
+
+    team_talkgroups = body.get("team_talkgroups")
+    if team_talkgroups is not None:
+        old = sorted(str(i) for i in (old_cfg.get("logging", {}).get("team_talkgroups") or []))
+        new = sorted(str(i) for i in team_talkgroups)
+        if old != new:
+            return True
+
+    return False
+
+
+def _model_download_needed(old_cfg: dict, body: dict) -> bool:
+    """True when this save changes whisper.model to something that isn't
+    downloaded yet -- radioscribe.py's live/batch modes never download on
+    their own (see radioscribe.py's load_whisper_model), so a restart after
+    a change like this would otherwise just fail with a clear-but-avoidable
+    error instead of the dashboard offering "Download now" up front."""
+    scalars = body.get("scalars") or {}
+    if "whisper.model" not in scalars:
+        return False
+    new_model = scalars["whisper.model"]
+    if new_model == _get_dotted(old_cfg, "whisper.model"):
+        return False
+    return not whisper_models.is_model_cached(new_model, old_cfg["paths"]["whisper_model_dir"])
+
 
 @app.route("/api/sdrtrunk-aliases/preview")
 @auth.require_role("editor")
@@ -470,6 +529,8 @@ def api_sdrtrunk_aliases_preview():
 def api_save_preferences():
     body = request.get_json(force=True, silent=True) or {}
     config_path = app.config["RS_CONFIG_PATH"]
+    restart_needed = _live_watcher_restart_needed(app.config["RS_CONFIG"], body)
+    download_needed = _model_download_needed(app.config["RS_CONFIG"], body)
 
     try:
         scalars = body.get("scalars")
@@ -506,7 +567,21 @@ def api_save_preferences():
         return jsonify(error=f"Failed to save: {exc}"), 500
 
     _reload_config()
-    return jsonify(message="Preferences saved. Restart the live watcher for pipeline-related changes to take effect.")
+    live_watcher_running = bool(pidlock.read_running_pid(_db_dir() / "live.pid"))
+    if download_needed:
+        message = "Preferences saved. The new Whisper model isn't downloaded yet -- download it before restarting."
+    elif restart_needed and live_watcher_running:
+        message = "Preferences saved. Some changes need the live watcher restarted to take effect."
+    elif restart_needed:
+        message = "Preferences saved. These changes will take effect next time the live watcher starts."
+    else:
+        message = "Preferences saved."
+    return jsonify(
+        message=message,
+        restart_recommended=restart_needed,
+        download_needed=download_needed,
+        live_watcher_running=live_watcher_running,
+    )
 
 
 @app.route("/api/accounts")
@@ -843,6 +918,23 @@ def api_scan_status():
 @auth.require_role("editor")
 def api_scan_cancel():
     return jsonify(cancelled=scanjobs.cancel_scan(_db_dir()))
+
+
+@app.route("/api/download-model", methods=["POST"])
+@auth.require_role("editor")
+def api_download_model_start():
+    started, message = modeldownload.start_download(
+        app.config["RS_CONFIG_PATH"], _db_dir(), _logs_dir(), show_console=_show_console(),
+    )
+    if not started:
+        return jsonify(error=message), 409
+    return jsonify(message=message)
+
+
+@app.route("/api/download-model/status")
+@auth.require_role("editor")
+def api_download_model_status():
+    return jsonify(modeldownload.get_status(_db_dir(), _logs_dir()))
 
 
 @app.route("/api/restart-live", methods=["POST"])

@@ -70,12 +70,19 @@ def stop_live(db_dir: Path) -> tuple[bool, str]:
     return True, "Live watcher stopped."
 
 
-def restart_live(config_path: str, db_dir: Path, logs_dir: Path, show_console: bool = False) -> tuple[bool, str]:
+def restart_live(config_path: str, db_dir: Path, logs_dir: Path, show_console: bool = False,
+                  verify_timeout: float = 20.0) -> tuple[bool, str]:
     batch_pid = pidlock.read_running_pid(db_dir / "batch.pid")
     if batch_pid:
         return False, f"A batch scan (PID {batch_pid}) is running -- wait for it to finish or cancel it first."
 
     stop_live_if_running(db_dir)
+
+    # Recorded *before* spawning so _verify_live_started only looks at this
+    # session's output, not a stale "Watching ..." line left over from
+    # whatever ran before.
+    diagnostics_log = logs_dir / "radioscribe_app.log"
+    start_offset = diagnostics_log.stat().st_size if diagnostics_log.exists() else 0
 
     script = Path(__file__).parent / "radioscribe.py"
     args = [proclaunch.python_executable(show_console), str(script), "--config", config_path]
@@ -96,4 +103,34 @@ def restart_live(config_path: str, db_dir: Path, logs_dir: Path, show_console: b
         log.exception("Failed to relaunch radioscribe.py")
         return False, f"Failed to relaunch: {exc}"
 
-    return True, "Live watcher restarting."
+    return _verify_live_started(db_dir, diagnostics_log, start_offset, verify_timeout)
+
+
+def _verify_live_started(db_dir: Path, diagnostics_log: Path, start_offset: int, timeout: float) -> tuple[bool, str]:
+    """Polls the diagnostics log for up to `timeout` seconds for either the
+    live watcher's own "reached the watch loop" line or a clear failure
+    signature, instead of assuming a spawned subprocess means success --
+    that assumption stopped being safe once startup can fail fast (see
+    radioscribe.py's ModelNotCachedError, used specifically so a bad
+    Preferences change like an uncached whisper.model doesn't block
+    everything silently the way the 2026-08-03 incident did)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if diagnostics_log.exists():
+            with diagnostics_log.open("r", encoding="utf-8", errors="replace") as f:
+                f.seek(start_offset)
+                new_text = f.read()
+            if "Watching " in new_text and "for new recordings" in new_text:
+                return True, "Live watcher restarted and is watching for recordings."
+            if "is not fully downloaded to" in new_text:
+                return False, ("Live watcher failed to start: the configured Whisper model isn't "
+                                "downloaded yet. Use Download Model, then restart again.")
+            if "Fatal error" in new_text:
+                return False, "Live watcher failed to start -- see radioscribe_app.log for details."
+        if not pidlock.read_running_pid(db_dir / "live.pid"):
+            # Exited already with no recognized message in the log -- still
+            # a failure, just one we can't give a specific reason for.
+            return False, "Live watcher exited immediately after restart -- see radioscribe_app.log for details."
+        time.sleep(0.5)
+
+    return True, "Live watcher restarting -- taking longer than usual to confirm; check the Live page shortly."

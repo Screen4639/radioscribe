@@ -19,6 +19,13 @@ REM running) since cloudflared has no such check of its own.
 
 cd /d "%~dp0"
 
+REM RadioScribe never needs the internet after the Whisper model has been
+REM downloaded once (see: python radioscribe.py --download-model) -- this
+REM must be set here, before the process starts, not inside radioscribe.py,
+REM since huggingface_hub reads it into a module-level constant at import
+REM time and a later os.environ assignment would be too late to matter.
+set HF_HUB_OFFLINE=1
+
 start "" pythonw.exe radioscribe.py
 ping -n 2 127.0.0.1 >nul
 
