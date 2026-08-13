@@ -21,15 +21,20 @@
   </div>
 
   {% if is_elevated %}
-  <div class="prefs-grid">
-    <label for="p-new-name">Name</label>
-    <input type="text" id="p-new-name">
-    <label for="p-new-title">Title (optional)</label>
-    <input type="text" id="p-new-title">
-  </div>
-  <div class="scan-actions">
-    <button type="button" id="person-add" class="secondary">Add person</button>
-  </div>
+  <details class="prefs-disclosure">
+    <summary>Add person</summary>
+    <div class="prefs-disclosure-body">
+      <div class="prefs-grid">
+        <label for="p-new-name">Name</label>
+        <input type="text" id="p-new-name">
+        <label for="p-new-title">Title (optional)</label>
+        <input type="text" id="p-new-title">
+      </div>
+      <div class="scan-actions">
+        <button type="button" id="person-add" class="secondary">Add person</button>
+      </div>
+    </div>
+  </details>
   {% endif %}
   <p class="prefs-hint" id="person-status"></p>
 </section>
@@ -40,10 +45,10 @@
   <div class="dynamic-list" id="permanent-radio-list">
     {% for radio_id, radio in roster.radios.items() if radio.kind == "permanent" %}
     <div class="dynamic-row radio-row" data-id="{{ radio_id }}" data-kind="permanent">
-      <span>{{ radio_id }}{% if radio.team_number %} <span class="prefs-hint">(Team {{ radio.team_number }})</span>{% endif %} -- {{ person_names.get(radio.assigned_person_id, "unassigned") }}</span>
+      <span><span class="radio-id">{{ radio_id }}{% if radio.team_number %} <span class="prefs-hint">(Team {{ radio.team_number }})</span>{% endif %}</span> -- <span class="assignee">{{ person_names.get(radio.assigned_person_id, "unassigned") }}</span></span>
       {% if is_elevated %}
       <input type="text" class="radio-team-number" placeholder="Team #" value="{{ radio.team_number or '' }}">
-      <button type="button" class="radio-team-save secondary">Save #</button>
+      <button type="button" class="radio-team-save quiet">Save #</button>
       {% endif %}
       {% if can_edit_radios %}
       <select class="radio-reassign-target">
@@ -52,22 +57,27 @@
         <option value="{{ p.id }}">{{ p.name }}</option>
         {% endfor %}
       </select>
-      <button type="button" class="radio-reassign">Reassign</button>
+      <button type="button" class="radio-reassign quiet">Reassign</button>
       {% endif %}
       {% if is_elevated %}<button type="button" class="row-remove radio-remove">Remove</button>{% endif %}
     </div>
     {% endfor %}
   </div>
   {% if is_elevated %}
-  <div class="prefs-grid">
-    <label for="p-new-permanent-id">Radio ID</label>
-    <input type="text" id="p-new-permanent-id">
-    <label for="p-new-permanent-team">Team # (optional)</label>
-    <input type="text" id="p-new-permanent-team">
-  </div>
-  <div class="scan-actions">
-    <button type="button" id="permanent-radio-add" class="secondary">Add permanent radio</button>
-  </div>
+  <details class="prefs-disclosure">
+    <summary>Add permanent radio</summary>
+    <div class="prefs-disclosure-body">
+      <div class="prefs-grid">
+        <label for="p-new-permanent-id">Radio ID</label>
+        <input type="text" id="p-new-permanent-id">
+        <label for="p-new-permanent-team">Team # (optional)</label>
+        <input type="text" id="p-new-permanent-team">
+      </div>
+      <div class="scan-actions">
+        <button type="button" id="permanent-radio-add" class="secondary">Add permanent radio</button>
+      </div>
+    </div>
+  </details>
   {% endif %}
 </section>
 
@@ -77,10 +87,10 @@
   <div class="dynamic-list" id="semi-radio-list">
     {% for radio_id, radio in roster.radios.items() if radio.kind == "semi_permanent" %}
     <div class="dynamic-row radio-row" data-id="{{ radio_id }}" data-kind="semi_permanent">
-      <span>{{ radio_id }}{% if radio.team_number %} <span class="prefs-hint">(Team {{ radio.team_number }})</span>{% endif %} -- {{ radio.assigned_guest_name or person_names.get(radio.assigned_person_id, "available") }}</span>
+      <span><span class="radio-id">{{ radio_id }}{% if radio.team_number %} <span class="prefs-hint">(Team {{ radio.team_number }})</span>{% endif %}</span> -- <span class="assignee">{{ radio.assigned_guest_name or person_names.get(radio.assigned_person_id, "available") }}</span></span>
       {% if is_elevated %}
       <input type="text" class="radio-team-number" placeholder="Team #" value="{{ radio.team_number or '' }}">
-      <button type="button" class="radio-team-save secondary">Save #</button>
+      <button type="button" class="radio-team-save quiet">Save #</button>
       {% endif %}
       {% if can_edit_radios %}
       <select class="radio-assign-target">
@@ -91,7 +101,7 @@
         <option value="guest">Guest (type name)...</option>
       </select>
       <input type="text" class="radio-guest-name" placeholder="Guest name" style="display:none;">
-      <button type="button" class="radio-assign">Assign</button>
+      <button type="button" class="radio-assign secondary">Assign</button>
       <button type="button" class="radio-return secondary">Return</button>
       {% endif %}
       {% if is_elevated %}<button type="button" class="row-remove radio-remove">Remove</button>{% endif %}
@@ -99,15 +109,20 @@
     {% endfor %}
   </div>
   {% if is_elevated %}
-  <div class="prefs-grid">
-    <label for="p-new-semi-id">Radio ID</label>
-    <input type="text" id="p-new-semi-id">
-    <label for="p-new-semi-team">Team # (optional)</label>
-    <input type="text" id="p-new-semi-team">
-  </div>
-  <div class="scan-actions">
-    <button type="button" id="semi-radio-add" class="secondary">Add semi-permanent radio</button>
-  </div>
+  <details class="prefs-disclosure">
+    <summary>Add semi-permanent radio</summary>
+    <div class="prefs-disclosure-body">
+      <div class="prefs-grid">
+        <label for="p-new-semi-id">Radio ID</label>
+        <input type="text" id="p-new-semi-id">
+        <label for="p-new-semi-team">Team # (optional)</label>
+        <input type="text" id="p-new-semi-team">
+      </div>
+      <div class="scan-actions">
+        <button type="button" id="semi-radio-add" class="secondary">Add semi-permanent radio</button>
+      </div>
+    </div>
+  </details>
   {% endif %}
 </section>
 
@@ -117,10 +132,10 @@
   <div class="dynamic-list" id="temp-radio-list">
     {% for radio_id, radio in roster.radios.items() if radio.kind == "temporary" %}
     <div class="dynamic-row radio-row" data-id="{{ radio_id }}" data-kind="temporary">
-      <span>{{ radio_id }}{% if radio.team_number %} <span class="prefs-hint">(Team {{ radio.team_number }})</span>{% endif %} -- {{ radio.assigned_guest_name or person_names.get(radio.assigned_person_id, "available") }}</span>
+      <span><span class="radio-id">{{ radio_id }}{% if radio.team_number %} <span class="prefs-hint">(Team {{ radio.team_number }})</span>{% endif %}</span> -- <span class="assignee">{{ radio.assigned_guest_name or person_names.get(radio.assigned_person_id, "available") }}</span></span>
       {% if is_elevated %}
       <input type="text" class="radio-team-number" placeholder="Team #" value="{{ radio.team_number or '' }}">
-      <button type="button" class="radio-team-save secondary">Save #</button>
+      <button type="button" class="radio-team-save quiet">Save #</button>
       {% endif %}
       {% if can_edit_radios %}
       <select class="radio-assign-target">
@@ -131,7 +146,7 @@
         <option value="guest">Guest (type name)...</option>
       </select>
       <input type="text" class="radio-guest-name" placeholder="Guest name" style="display:none;">
-      <button type="button" class="radio-assign">Assign</button>
+      <button type="button" class="radio-assign secondary">Assign</button>
       <button type="button" class="radio-return secondary">Return</button>
       {% endif %}
       {% if is_elevated %}<button type="button" class="row-remove radio-remove">Remove</button>{% endif %}
@@ -139,15 +154,20 @@
     {% endfor %}
   </div>
   {% if is_elevated %}
-  <div class="prefs-grid">
-    <label for="p-new-temp-id">Radio ID</label>
-    <input type="text" id="p-new-temp-id">
-    <label for="p-new-temp-team">Team # (optional)</label>
-    <input type="text" id="p-new-temp-team">
-  </div>
-  <div class="scan-actions">
-    <button type="button" id="temp-radio-add" class="secondary">Add pool radio</button>
-  </div>
+  <details class="prefs-disclosure">
+    <summary>Add pool radio</summary>
+    <div class="prefs-disclosure-body">
+      <div class="prefs-grid">
+        <label for="p-new-temp-id">Radio ID</label>
+        <input type="text" id="p-new-temp-id">
+        <label for="p-new-temp-team">Team # (optional)</label>
+        <input type="text" id="p-new-temp-team">
+      </div>
+      <div class="scan-actions">
+        <button type="button" id="temp-radio-add" class="secondary">Add pool radio</button>
+      </div>
+    </div>
+  </details>
   {% endif %}
   <p class="prefs-hint" id="radio-status"></p>
 </section>

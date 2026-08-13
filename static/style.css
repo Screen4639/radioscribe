@@ -5,6 +5,15 @@
   --text: #e6edf3;
   --text-dim: #8b949e;
   --accent: #58a6ff;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --radius: 8px;
+  --radius-sm: 6px;
 }
 
 @media (prefers-color-scheme: light) {
@@ -57,21 +66,35 @@ body {
 .sidebar nav {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.2rem;
 }
 
 .sidebar nav a {
   color: var(--text-dim);
   text-decoration: none;
-  font-size: 0.95rem;
-  padding: 0.5rem 0.6rem;
-  border-radius: 6px;
+  font-size: 1rem;
+  padding: 0.55rem 0.6rem;
+  border-radius: var(--radius-sm);
 }
-.sidebar nav a.active { color: var(--accent); background: var(--bg); }
+.sidebar nav a.active { color: var(--accent); background: var(--bg); font-weight: 600; }
 .sidebar nav a:hover { color: var(--accent); }
+
+/* Management destinations (Preferences/Sessions/Personnel) only render for
+   elevated/granted roles -- a top divider reads them as a secondary cluster
+   below the core Live/History destinations everyone gets, via spacing alone. */
+.nav-group {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
 
 .sidebar-footer {
   margin-top: auto;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
 .sidebar-user {
@@ -337,12 +360,15 @@ main { max-width: 900px; width: 100%; margin: 0 auto; padding: 1rem 1rem 2rem; f
   .sidebar-version { margin-top: 0.75rem; margin-left: 0; }
 }
 
+/* Kept deliberately quiet -- the feed is the product, this is a thin
+   utility strip the eye should pass over, not a header competing with it. */
 .live-toolbar {
   display: flex;
   justify-content: flex-end;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
+  gap: 0.4rem;
+  margin-bottom: 0.35rem;
 }
+.live-toolbar button.quiet { padding: 0.3rem 0.6rem; font-size: 0.8rem; }
 
 .feed { display: flex; flex-direction: column; }
 
@@ -452,25 +478,26 @@ main { max-width: 900px; width: 100%; margin: 0 auto; padding: 1rem 1rem 2rem; f
 
 .empty { color: var(--text-dim); padding: 1rem 0.6rem; }
 
+/* A utility strip, not content -- results below are what the user came
+   for, so filters stay compact/lower-contrast regardless of result state. */
 .filters {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 0.75rem 0;
+  gap: 0.4rem;
+  margin: 0.6rem 0 var(--space-5);
 }
 
-.filters input, .filters select, .filters button {
+.filters input, .filters select {
   background: var(--bg-alt);
-  color: var(--text);
+  color: var(--text-dim);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 0.45rem 0.6rem;
-  font-size: 0.9rem;
+  padding: 0.4rem 0.55rem;
+  font-size: 0.85rem;
 }
+.filters input:focus, .filters select:focus { color: var(--text); }
 
 .filters input[type="text"] { flex: 1 1 200px; }
-.filters button { cursor: pointer; }
-.filters button:hover { border-color: var(--accent); }
 
 .pager {
   display: flex;
@@ -612,26 +639,62 @@ button.danger:hover:not(:disabled) { background: #da363320; }
   border-bottom: 1px solid var(--border);
 }
 
-.prefs-save-bar button {
-  background: var(--accent);
-  color: var(--bg);
-  border: none;
-  border-radius: 6px;
-  padding: 0.5rem 1rem;
-  font-size: 0.9rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
 .prefs-save-status { font-size: 0.85rem; color: var(--text-dim); }
 
 .prefs-section {
-  margin-bottom: 1.5rem;
-  padding-bottom: 1.5rem;
+  margin-bottom: var(--space-6);
+  padding-bottom: var(--space-5);
   border-bottom: 1px solid var(--border);
 }
-.prefs-section h2 { font-size: 1.05rem; margin: 0 0 0.75rem; }
+.prefs-section h2 { font-size: 1.15rem; font-weight: 600; margin: 0 0 var(--space-3); }
 .prefs-section h3 { font-size: 0.9rem; color: var(--text-dim); margin: 1rem 0 0.5rem; }
+
+/* Advanced settings: collapsed by default, independent (no shared `name`,
+   so opening one never closes another). Closed rows stay visually quiet --
+   a row in a list, not a heading shouting for attention -- and only pick
+   up full heading weight once actually open/being edited. */
+details.prefs-section {
+  padding-bottom: var(--space-4);
+}
+details.prefs-section > summary {
+  cursor: pointer;
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: var(--text-dim);
+  list-style: revert;
+}
+details.prefs-section > summary::marker { color: var(--text-dim); }
+details.prefs-section[open] > summary {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 1.15rem;
+  margin-bottom: var(--space-3);
+}
+.prefs-disclosure-body { margin-top: var(--space-3); }
+
+/* Lighter-weight disclosure for a single control nested inside an existing
+   section (e.g. Personnel's "add new" mini-forms) -- no divider/heading
+   weight of its own, just a quiet expand affordance for setup-time actions
+   that shouldn't compete with the assignment list above them. */
+details.prefs-disclosure {
+  margin-top: 0.75rem;
+}
+details.prefs-disclosure > summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--accent);
+  list-style: revert;
+}
+details.prefs-disclosure > summary::marker { color: var(--accent); }
+details.prefs-disclosure[open] > summary { margin-bottom: var(--space-2); }
+
+.prefs-grid-hint {
+  grid-column: 1 / -1;
+  font-size: 0.8rem;
+  color: var(--text-dim);
+  margin: -0.2rem 0 0.4rem;
+}
 
 .prefs-grid {
   display: grid;
@@ -664,7 +727,7 @@ button.danger:hover:not(:disabled) { background: #da363320; }
 .dynamic-list {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: var(--space-3);
   margin-bottom: 0.5rem;
 }
 
@@ -674,10 +737,12 @@ button.danger:hover:not(:disabled) { background: #da363320; }
   align-items: center;
   flex-wrap: wrap;
   background: var(--bg-alt);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0.5rem;
+  border-radius: var(--radius);
+  padding: 0.6rem 0.75rem;
 }
+
+.dynamic-row .assignee { color: var(--text); font-weight: 600; }
+.dynamic-row .radio-id { color: var(--text-dim); }
 .dynamic-row input[type="text"],
 .dynamic-row select {
   background: var(--bg);
@@ -714,6 +779,34 @@ button.secondary {
   cursor: pointer;
 }
 button.secondary:hover { border-color: var(--accent); }
+
+/* Action hierarchy: primary (the one main action a screen has), secondary
+   (regular actions, above), quiet (low-stakes/infrequent -- still a visible
+   bordered control at rest, just lower-contrast than secondary), danger
+   (real consequences, defined further up as button.danger). */
+button.primary {
+  background: var(--accent);
+  color: var(--bg);
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 0.5rem 1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+button.primary:disabled { opacity: 0.5; cursor: default; }
+
+button.quiet {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem 0.7rem;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+button.quiet:hover { color: var(--text); border-color: var(--accent); }
 
 .login-page {
   min-height: 100vh;
@@ -757,18 +850,17 @@ button.secondary:hover { border-color: var(--accent); }
 
 .login-card button {
   margin-top: 0.5rem;
-  background: var(--accent);
-  color: var(--bg);
-  border: none;
-  border-radius: 6px;
   padding: 0.6rem;
   font-size: 0.95rem;
-  font-weight: 600;
-  cursor: pointer;
 }
 
 .session-row { align-items: center; }
 .session-info { flex: 1 1 auto; }
+.session-row-active {
+  border-left: 3px solid var(--accent);
+  padding-left: calc(0.75rem - 3px);
+}
+.session-row-active .session-info strong { font-weight: 700; }
 .session-active-badge {
   font-size: 0.75rem;
   color: var(--accent);
@@ -832,7 +924,9 @@ button.secondary:hover { border-color: var(--accent); }
   .call-edit-btn { padding: 0.35rem 0.7rem; }
   .modal-close { padding: 0.4rem 0.7rem; font-size: 1.6rem; }
   .version-badge { padding: 0.6rem 0.7rem; }
-  button.secondary, button.danger { padding: 0.6rem 0.9rem; }
+  button.secondary, button.danger, button.primary, button.quiet { padding: 0.6rem 0.9rem; }
+  .live-toolbar button.quiet { padding: 0.6rem 0.9rem; font-size: 0.95rem; }
+  details.prefs-section > summary { padding: 0.65rem 0; font-size: 1rem; }
 
   /* Stack label-above-field instead of a cramped two-column grid */
   .prefs-grid {

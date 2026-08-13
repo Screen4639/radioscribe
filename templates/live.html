@@ -2,10 +2,10 @@
 {% block title %}Live Feed - RadioScribe{% endblock %}
 {% block content %}
 <div class="live-toolbar">
-  <button type="button" id="clear-live-view" class="secondary">Clear view</button>
-  <button type="button" id="sort-toggle" class="secondary"></button>
+  <button type="button" id="clear-live-view" class="quiet" title="Clears this screen only -- call history isn't affected">Clear view</button>
+  <button type="button" id="sort-toggle" class="quiet"></button>
   {% if audio_output_enabled %}
-  <button type="button" id="audio-toggle" class="secondary"></button>
+  <button type="button" id="audio-toggle" class="quiet"></button>
   <audio id="live-audio-player" style="display:none"></audio>
   {% endif %}
 </div>

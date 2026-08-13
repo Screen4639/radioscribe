@@ -28,12 +28,16 @@
     <nav>
       <a href="/" class="{{ 'active' if request.path == '/' else '' }}">Live</a>
       <a href="/history" class="{{ 'active' if request.path == '/history' else '' }}">History</a>
-      {% if is_elevated %}
-      <a href="/preferences" class="{{ 'active' if request.path == '/preferences' else '' }}">Preferences</a>
-      <a href="/sessions" class="{{ 'active' if request.path == '/sessions' else '' }}">Sessions</a>
-      {% endif %}
-      {% if personnel_enabled and personnel_access %}
-      <a href="/personnel" class="{{ 'active' if request.path == '/personnel' else '' }}">Personnel</a>
+      {% if is_elevated or (personnel_enabled and personnel_access) %}
+      <div class="nav-group">
+        {% if is_elevated %}
+        <a href="/preferences" class="{{ 'active' if request.path == '/preferences' else '' }}">Preferences</a>
+        <a href="/sessions" class="{{ 'active' if request.path == '/sessions' else '' }}">Sessions</a>
+        {% endif %}
+        {% if personnel_enabled and personnel_access %}
+        <a href="/personnel" class="{{ 'active' if request.path == '/personnel' else '' }}">Personnel</a>
+        {% endif %}
+      </div>
       {% endif %}
     </nav>
     <div class="sidebar-footer">
@@ -48,7 +52,7 @@
       {% endif %}
       {% if is_elevated %}
       <div class="sidebar-shutdown" id="shutdown-zone">
-        <button type="button" id="shutdown-system" class="danger">Shut down</button>
+        <button type="button" id="shutdown-system" class="quiet">Shut down</button>
       </div>
       <div class="sidebar-shutdown" id="shutdown-choices" style="display:none;">
         <button type="button" id="shutdown-stop-all" class="danger">Stop everything</button>

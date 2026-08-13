@@ -12,13 +12,13 @@
 
   <div class="dynamic-list" id="session-list">
     {% for s in session_list %}
-    <div class="dynamic-row session-row" data-id="{{ s.id }}">
+    <div class="dynamic-row session-row{{ ' session-row-active' if s.id == active_id }}" data-id="{{ s.id }}">
       <div class="session-info">
         <strong>{{ s.name }}</strong>{% if s.id == active_id %} <span class="session-active-badge">active</span>{% endif %}
         <div class="prefs-hint">{{ s.db_path }}</div>
       </div>
       {% if s.id != active_id %}
-      <button type="button" class="session-activate" {{ 'disabled' if live_watcher_running }}>Resume</button>
+      <button type="button" class="session-activate secondary" {{ 'disabled' if live_watcher_running }}>Resume</button>
       {% endif %}
     </div>
     {% endfor %}
@@ -56,7 +56,7 @@
       <div class="breadcrumb" id="s-breadcrumb"></div>
       <div class="folder-list" id="s-folder-list"></div>
       <div class="scan-actions">
-        <button type="button" id="s-use-folder" disabled>Use this folder</button>
+        <button type="button" id="s-use-folder" class="secondary" disabled>Use this folder</button>
       </div>
       <p class="prefs-hint" id="s-root-status"></p>
     </div>
