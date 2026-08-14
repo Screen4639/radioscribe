@@ -331,7 +331,8 @@
       return {
         date: document.getElementById("f-date").value,
         talkgroup: document.getElementById("f-talkgroup").value,
-        keyword: document.getElementById("f-keyword").value
+        keyword: document.getElementById("f-keyword").value,
+        person: document.getElementById("f-person").value
       };
     }
 
@@ -709,6 +710,20 @@
     var autostartCheckbox = document.getElementById("p-autostart");
     var autostartStatusEl = document.getElementById("autostart-status");
 
+    autostartStatusEl.textContent = "Checking...";
+    fetch("/api/autostart/status")
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        autostartCheckbox.checked = !!data.registered;
+        autostartStatusEl.textContent = "";
+      })
+      .catch(function () {
+        autostartStatusEl.textContent = "Couldn't check status.";
+      })
+      .finally(function () {
+        autostartCheckbox.disabled = false;
+      });
+
     autostartCheckbox.addEventListener("change", function () {
       var enabled = autostartCheckbox.checked;
       autostartStatusEl.textContent = "Working...";
@@ -762,6 +777,15 @@
         staticLabel.textContent = username + " (" + role + ")";
         row.appendChild(staticLabel);
       }
+
+      var accessLabel = document.createElement("label");
+      accessLabel.className = "account-personnel-access-label";
+      var accessCheckbox = document.createElement("input");
+      accessCheckbox.type = "checkbox";
+      accessCheckbox.className = "account-personnel-access";
+      accessLabel.appendChild(accessCheckbox);
+      accessLabel.appendChild(document.createTextNode("Personnel access"));
+      row.appendChild(accessLabel);
 
       var removeBtn = document.createElement("button");
       removeBtn.type = "button";
@@ -819,9 +843,33 @@
       select.dataset.previousRole = select.value;
     }
 
+    function wireAccountPersonnelAccess(row) {
+      var checkbox = row.querySelector(".account-personnel-access");
+      if (!checkbox) return;
+      checkbox.addEventListener("change", function () {
+        var username = row.dataset.username;
+        var allowed = checkbox.checked;
+        fetch("/api/accounts/" + encodeURIComponent(username) + "/personnel-access", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ allowed: allowed })
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            accountStatusEl.textContent = data.message || data.error || "";
+            if (data.error) checkbox.checked = !allowed;
+          })
+          .catch(function () {
+            accountStatusEl.textContent = "Request failed.";
+            checkbox.checked = !allowed;
+          });
+      });
+    }
+
     accountList.querySelectorAll(".dynamic-row").forEach(function (row) {
       wireAccountDelete(row);
       wireAccountRoleSelect(row);
+      wireAccountPersonnelAccess(row);
     });
     if (pendingAccountList) {
       pendingAccountList.querySelectorAll(".dynamic-row").forEach(function (row) {
@@ -840,6 +888,7 @@
               var newRow = addAccountRow(username, role ? role[1] : "viewer");
               wireAccountDelete(newRow);
               wireAccountRoleSelect(newRow);
+              wireAccountPersonnelAccess(newRow);
               accountStatusEl.textContent = data.message || "";
             })
             .catch(function () { accountStatusEl.textContent = "Request failed."; });
@@ -864,6 +913,7 @@
             var newRow = addAccountRow(username.toLowerCase(), role);
             wireAccountDelete(newRow);
             wireAccountRoleSelect(newRow);
+            wireAccountPersonnelAccess(newRow);
             document.getElementById("p-new-username").value = "";
             document.getElementById("p-new-password").value = "";
           }
@@ -920,6 +970,7 @@
           "features.map_enabled": document.getElementById("p-map-enabled").checked,
           "features.editing_enabled": document.getElementById("p-editing-enabled").checked,
           "features.personnel_enabled": document.getElementById("p-personnel-enabled").checked,
+          "features.viewers_can_edit_radios": document.getElementById("p-viewers-edit-radios").checked,
           "features.audio_output_enabled": document.getElementById("p-audio-output-enabled").checked
         },
         talkgroups: collectTalkgroups(),
@@ -934,8 +985,104 @@
         body: JSON.stringify(payload)
       })
         .then(function (r) { return r.json(); })
-        .then(function (data) { saveStatusEl.textContent = data.error || data.message || ""; })
+        .then(function (data) {
+          saveStatusEl.textContent = data.error || data.message || "";
+          if (data.error) return;
+
+          if (data.download_needed) {
+            restartModalText.textContent = "Preferences saved. The new Whisper model isn't downloaded yet -- " +
+              "download it before restarting the live watcher.";
+            restartModalDownloadBtn.hidden = false;
+            restartModalRestartBtn.hidden = true;
+            restartModalOverlay.hidden = false;
+          } else if (data.restart_recommended && data.live_watcher_running) {
+            restartModalText.textContent = "Preferences saved. Some changes need the live watcher restarted to take effect.";
+            restartModalDownloadBtn.hidden = true;
+            restartModalRestartBtn.hidden = false;
+            restartModalOverlay.hidden = false;
+          }
+        })
         .catch(function () { saveStatusEl.textContent = "Save failed."; });
+    });
+
+    // ---- Restart-live-watcher / download-model prompt (shown after a Save that needs one) ----
+    var restartModalOverlay = document.getElementById("restart-modal-overlay");
+    var restartModalText = document.getElementById("restart-modal-text");
+    var restartModalProgress = document.getElementById("restart-modal-progress");
+    var restartModalDownloadBtn = document.getElementById("restart-modal-download");
+    var restartModalRestartBtn = document.getElementById("restart-modal-restart");
+    var downloadPollTimer = null;
+
+    function closeRestartModal() {
+      restartModalOverlay.hidden = true;
+      restartModalProgress.textContent = "";
+      if (downloadPollTimer) { clearInterval(downloadPollTimer); downloadPollTimer = null; }
+    }
+
+    document.getElementById("restart-modal-close").addEventListener("click", closeRestartModal);
+    document.getElementById("restart-modal-later").addEventListener("click", closeRestartModal);
+    restartModalOverlay.addEventListener("click", function (e) {
+      if (e.target === restartModalOverlay) closeRestartModal();
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !restartModalOverlay.hidden) closeRestartModal();
+    });
+
+    restartModalRestartBtn.addEventListener("click", function () {
+      restartModalRestartBtn.disabled = true;
+      restartModalProgress.textContent = "Restarting -- this can take a few seconds while it's verified...";
+      fetch("/api/restart-live", { method: "POST" })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          saveStatusEl.textContent = data.error || data.message || "";
+          restartModalRestartBtn.disabled = false;
+          closeRestartModal();
+        })
+        .catch(function () {
+          saveStatusEl.textContent = "Restart failed.";
+          restartModalRestartBtn.disabled = false;
+          closeRestartModal();
+        });
+    });
+
+    restartModalDownloadBtn.addEventListener("click", function () {
+      restartModalDownloadBtn.disabled = true;
+      restartModalProgress.textContent = "Starting download...";
+      fetch("/api/download-model", { method: "POST" })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.error) {
+            restartModalProgress.textContent = data.error;
+            restartModalDownloadBtn.disabled = false;
+            return;
+          }
+          downloadPollTimer = setInterval(function () {
+            fetch("/api/download-model/status")
+              .then(function (r) { return r.json(); })
+              .then(function (status) {
+                if (status.state === "running") {
+                  restartModalProgress.textContent = "Downloading and verifying model -- this can take a while " +
+                    "on a large model; safe to leave this open.";
+                  return;
+                }
+                clearInterval(downloadPollTimer);
+                downloadPollTimer = null;
+                restartModalDownloadBtn.disabled = false;
+                if (status.state === "done") {
+                  restartModalText.textContent = "Model downloaded and verified.";
+                  restartModalProgress.textContent = "You can restart the live watcher now.";
+                  restartModalDownloadBtn.hidden = true;
+                  restartModalRestartBtn.hidden = false;
+                } else {
+                  restartModalProgress.textContent = "Download failed -- check logs/download_latest.log for details.";
+                }
+              });
+          }, 2000);
+        })
+        .catch(function () {
+          restartModalProgress.textContent = "Failed to start download.";
+          restartModalDownloadBtn.disabled = false;
+        });
     });
   }
 
@@ -979,6 +1126,35 @@
     shutdownKeepRecordingBtn.addEventListener("click", function () {
       doShutdown("keep_recording", "Close this dashboard while the live watcher and its capture tool keep running unattended? " +
         "If you later close the capture tool (e.g. SDRTrunk) yourself, the live watcher will stop instead of relaunching it.");
+    });
+  }
+
+  function initSidebarDrawer() {
+    var toggle = document.getElementById("sidebar-toggle");
+    var sidebar = document.getElementById("sidebar");
+    var backdrop = document.getElementById("sidebar-backdrop");
+    if (!toggle || !sidebar || !backdrop) return;
+
+    function close() {
+      sidebar.classList.remove("open");
+      backdrop.hidden = true;
+      toggle.setAttribute("aria-expanded", "false");
+    }
+    function open() {
+      sidebar.classList.add("open");
+      backdrop.hidden = false;
+      toggle.setAttribute("aria-expanded", "true");
+    }
+
+    toggle.addEventListener("click", function () {
+      if (sidebar.classList.contains("open")) close(); else open();
+    });
+    backdrop.addEventListener("click", close);
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && sidebar.classList.contains("open")) close();
+    });
+    sidebar.querySelectorAll("nav a").forEach(function (a) {
+      a.addEventListener("click", close);
     });
   }
 
@@ -1052,6 +1228,107 @@
   function initSessions() {
     var createBtn = document.getElementById("session-create");
     var statusEl = document.getElementById("session-status");
+    var nameInput = document.getElementById("s-new-name");
+    var folderInput = document.getElementById("s-new-folder");
+    var pathPreview = document.getElementById("s-full-path-preview");
+    var rootDisplay = document.getElementById("s-root-display");
+    var rootChangeBtn = document.getElementById("s-root-change");
+
+    var sessionsRoot = rootDisplay.textContent === "not set" ? null : rootDisplay.textContent;
+
+    function joinPath(root, leaf) {
+      return root.replace(/[\\/]+$/, "") + "/" + leaf.replace(/^[\\/]+/, "");
+    }
+
+    function updatePreview() {
+      var leaf = folderInput.value.trim();
+      if (!sessionsRoot) {
+        pathPreview.textContent = "-- pick a sessions folder above --";
+      } else if (!leaf) {
+        pathPreview.textContent = joinPath(sessionsRoot, "...");
+      } else {
+        pathPreview.textContent = joinPath(sessionsRoot, leaf);
+      }
+    }
+    folderInput.addEventListener("input", updatePreview);
+    updatePreview();
+
+    // ---- Popup folder browser (change the sessions folder) ----
+    var rootOverlay = document.getElementById("s-root-modal-overlay");
+    var rootCloseBtn = document.getElementById("s-root-modal-close");
+    var rootStatusEl = document.getElementById("s-root-status");
+    var sBreadcrumb = document.getElementById("s-breadcrumb");
+    var sFolderList = document.getElementById("s-folder-list");
+    var sUseFolderBtn = document.getElementById("s-use-folder");
+    var sCurrentPath = null;
+    var sIsDriveList = false;
+
+    function sBrowse(path) {
+      var url = "/api/browse" + (path ? "?path=" + encodeURIComponent(path) : "");
+      fetch(url)
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data.error) {
+            sBreadcrumb.textContent = data.error;
+            return;
+          }
+          sCurrentPath = data.is_drive_list ? null : data.path;
+          sIsDriveList = data.is_drive_list;
+          sBreadcrumb.textContent = data.is_drive_list ? "This PC" : data.path;
+          sFolderList.innerHTML = "";
+
+          if (data.parent !== null && data.parent !== undefined) {
+            var up = document.createElement("div");
+            up.className = "folder-row folder-up";
+            up.textContent = ".. (up)";
+            up.addEventListener("click", function () { sBrowse(data.parent); });
+            sFolderList.appendChild(up);
+          }
+
+          data.folders.forEach(function (f) {
+            var row = document.createElement("div");
+            row.className = "folder-row";
+            row.textContent = f.name;
+            row.addEventListener("click", function () { sBrowse(f.path); });
+            sFolderList.appendChild(row);
+          });
+
+          sUseFolderBtn.disabled = sCurrentPath === null || sIsDriveList;
+        })
+        .catch(function () {});
+    }
+
+    rootChangeBtn.addEventListener("click", function () {
+      rootStatusEl.textContent = "";
+      rootOverlay.hidden = false;
+      sBrowse(sessionsRoot);
+    });
+    rootCloseBtn.addEventListener("click", function () { rootOverlay.hidden = true; });
+    rootOverlay.addEventListener("click", function (e) { if (e.target === rootOverlay) rootOverlay.hidden = true; });
+
+    sUseFolderBtn.addEventListener("click", function () {
+      if (!sCurrentPath) return;
+      sUseFolderBtn.disabled = true;
+      rootStatusEl.textContent = "Saving...";
+      fetch("/api/sessions/root", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: sCurrentPath })
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          sUseFolderBtn.disabled = false;
+          if (data.error) {
+            rootStatusEl.textContent = data.error;
+            return;
+          }
+          sessionsRoot = data.path;
+          rootDisplay.textContent = sessionsRoot;
+          updatePreview();
+          rootOverlay.hidden = true;
+        })
+        .catch(function () { sUseFolderBtn.disabled = false; rootStatusEl.textContent = "Request failed."; });
+    });
 
     document.querySelectorAll(".session-activate").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -1074,12 +1351,17 @@
     });
 
     createBtn.addEventListener("click", function () {
-      var name = document.getElementById("s-new-name").value.trim();
-      var baseDir = document.getElementById("s-new-folder").value.trim();
-      if (!name || !baseDir) {
-        statusEl.textContent = "Name and folder are both required.";
+      var name = nameInput.value.trim();
+      var leaf = folderInput.value.trim();
+      if (!name || !leaf) {
+        statusEl.textContent = "Name and folder name are both required.";
         return;
       }
+      if (!sessionsRoot) {
+        statusEl.textContent = "Pick a sessions folder above first.";
+        return;
+      }
+      var baseDir = joinPath(sessionsRoot, leaf);
       createBtn.disabled = true;
       statusEl.textContent = "Creating...";
       fetch("/api/sessions", {
@@ -1121,7 +1403,23 @@
       }).then(function (r) { return r.json(); });
     }
 
-    document.getElementById("person-add").addEventListener("click", function () {
+    var searchInput = document.getElementById("personnel-search");
+    if (searchInput) {
+      var filterableLists = ["person-list", "permanent-radio-list", "semi-radio-list", "temp-radio-list"]
+        .map(function (id) { return document.getElementById(id); })
+        .filter(Boolean);
+      searchInput.addEventListener("input", function () {
+        var needle = searchInput.value.trim().toLowerCase();
+        filterableLists.forEach(function (list) {
+          list.querySelectorAll(".dynamic-row").forEach(function (row) {
+            row.style.display = !needle || row.textContent.toLowerCase().indexOf(needle) !== -1 ? "" : "none";
+          });
+        });
+      });
+    }
+
+    var personAddBtn = document.getElementById("person-add");
+    if (personAddBtn) personAddBtn.addEventListener("click", function () {
       var name = document.getElementById("p-new-name").value.trim();
       var title = document.getElementById("p-new-title").value.trim();
       if (!name) { personStatus.textContent = "A name is required."; return; }
@@ -1148,11 +1446,14 @@
       });
     });
 
-    function addRadio(inputId, kind, buttonId) {
-      document.getElementById(buttonId).addEventListener("click", function () {
+    function addRadio(inputId, kind, buttonId, teamInputId) {
+      var button = document.getElementById(buttonId);
+      if (!button) return;
+      button.addEventListener("click", function () {
         var radioId = document.getElementById(inputId).value.trim();
+        var teamInput = teamInputId && document.getElementById(teamInputId);
         if (!radioId) { radioStatus.textContent = "A radio ID is required."; return; }
-        postJSON("/api/radios", { radio_id: radioId, kind: kind })
+        postJSON("/api/radios", { radio_id: radioId, kind: kind, team_number: teamInput ? teamInput.value.trim() : "" })
           .then(function (data) {
             if (data.error) { radioStatus.textContent = data.error; return; }
             window.location.reload();
@@ -1160,9 +1461,23 @@
           .catch(function () { radioStatus.textContent = "Request failed."; });
       });
     }
-    addRadio("p-new-permanent-id", "permanent", "permanent-radio-add");
-    addRadio("p-new-semi-id", "semi_permanent", "semi-radio-add");
-    addRadio("p-new-temp-id", "temporary", "temp-radio-add");
+    addRadio("p-new-permanent-id", "permanent", "permanent-radio-add", "p-new-permanent-team");
+    addRadio("p-new-semi-id", "semi_permanent", "semi-radio-add", "p-new-semi-team");
+    addRadio("p-new-temp-id", "temporary", "temp-radio-add", "p-new-temp-team");
+
+    document.querySelectorAll(".radio-team-save").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var row = btn.closest(".radio-row");
+        var radioId = row.dataset.id;
+        var teamNumber = row.querySelector(".radio-team-number").value.trim();
+        postJSON("/api/radios/" + encodeURIComponent(radioId) + "/team-number", { team_number: teamNumber })
+          .then(function (data) {
+            if (data.error) { radioStatus.textContent = data.error; return; }
+            window.location.reload();
+          })
+          .catch(function () { radioStatus.textContent = "Request failed."; });
+      });
+    });
 
     document.querySelectorAll(".radio-remove").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -1181,6 +1496,7 @@
     document.querySelectorAll(".radio-row[data-kind='semi_permanent'], .radio-row[data-kind='temporary']").forEach(function (row) {
       var targetSelect = row.querySelector(".radio-assign-target");
       var guestInput = row.querySelector(".radio-guest-name");
+      if (!targetSelect || !guestInput) return; // assign/return controls hidden -- this account can't link radios
       targetSelect.addEventListener("change", function () {
         guestInput.style.display = targetSelect.value === "guest" ? "" : "none";
       });
@@ -1219,7 +1535,9 @@
     });
 
     document.querySelectorAll(".radio-row[data-kind='permanent']").forEach(function (row) {
-      row.querySelector(".radio-reassign").addEventListener("click", function () {
+      var reassignBtn = row.querySelector(".radio-reassign");
+      if (!reassignBtn) return; // reassign hidden -- this account can't link radios
+      reassignBtn.addEventListener("click", function () {
         var radioId = row.dataset.id;
         var personId = row.querySelector(".radio-reassign-target").value;
         if (!personId) { radioStatus.textContent = "Pick who to reassign this radio to."; return; }
@@ -1234,6 +1552,7 @@
     });
   }
 
+  initSidebarDrawer();
   initVersionBadge();
   if (window.RS_MODE === "live") initLive();
   if (window.RS_MODE === "history") initHistory();

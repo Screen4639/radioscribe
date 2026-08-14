@@ -145,6 +145,7 @@ def _build_where_clause(
     date: str | None = None,
     talkgroup_id: str | None = None,
     keyword: str | None = None,
+    person: str | None = None,
 ) -> tuple[str, list]:
     clauses = []
     params: list = []
@@ -158,6 +159,11 @@ def _build_where_clause(
         clauses.append("transcript LIKE ? ESCAPE '\\'")
         escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         params.append(f"%{escaped}%")
+    if person:
+        # Exact match against the already-resolved, baked-in assigned_name --
+        # not a LIKE, since the dropdown feeding this offers exact known values.
+        clauses.append("assigned_name = ?")
+        params.append(person)
 
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     return where, params
@@ -168,10 +174,11 @@ def search_calls(
     date: str | None = None,
     talkgroup_id: str | None = None,
     keyword: str | None = None,
+    person: str | None = None,
     page: int = 1,
     page_size: int = 50,
 ) -> tuple[list, int]:
-    where, params = _build_where_clause(date, talkgroup_id, keyword)
+    where, params = _build_where_clause(date, talkgroup_id, keyword, person)
     total = conn.execute(f"SELECT COUNT(*) FROM calls {where}", params).fetchone()[0]
 
     offset = max(page - 1, 0) * page_size
@@ -187,8 +194,9 @@ def search_calls_all(
     date: str | None = None,
     talkgroup_id: str | None = None,
     keyword: str | None = None,
+    person: str | None = None,
 ) -> list:
-    where, params = _build_where_clause(date, talkgroup_id, keyword)
+    where, params = _build_where_clause(date, talkgroup_id, keyword, person)
     return conn.execute(
         f"SELECT * FROM calls {where} ORDER BY id ASC",
         params,
@@ -201,6 +209,16 @@ def distinct_talkgroups(conn: sqlite3.Connection) -> list:
         SELECT DISTINCT talkgroup_id, talkgroup_name FROM calls
         WHERE talkgroup_id IS NOT NULL
         ORDER BY talkgroup_name COLLATE NOCASE
+        """
+    ).fetchall()
+
+
+def distinct_assigned_names(conn: sqlite3.Connection) -> list:
+    return conn.execute(
+        """
+        SELECT DISTINCT assigned_name FROM calls
+        WHERE assigned_name IS NOT NULL
+        ORDER BY assigned_name COLLATE NOCASE
         """
     ).fetchall()
 

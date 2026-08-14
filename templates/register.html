@@ -4,8 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0d1117">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="RadioScribe">
 <title>Request access - RadioScribe</title>
 <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icons/icon-512.png">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
@@ -20,7 +24,7 @@
     <input type="text" id="register-username" name="username" autocomplete="username" required autofocus>
     <label for="register-password">Password</label>
     <input type="password" id="register-password" name="password" autocomplete="new-password" minlength="8" required>
-    <button type="submit">Request access</button>
+    <button type="submit" class="primary">Request access</button>
     <p class="login-hint"><a href="/login">Back to login</a></p>
   </form>
 </div>

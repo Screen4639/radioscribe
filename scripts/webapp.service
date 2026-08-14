@@ -11,6 +11,10 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/opt/radioscribe
+# webapp.py spawns radioscribe.py --batch / --download-model as
+# subprocesses; default those to offline too (the download subprocess
+# clears this explicitly -- see webapp.py).
+Environment=HF_HUB_OFFLINE=1
 ExecStart=/usr/bin/python3 webapp.py --config config.yaml
 Restart=always
 RestartSec=5

@@ -10,9 +10,15 @@
     {% endfor %}
   </select>
   <input type="text" name="keyword" id="f-keyword" placeholder="Search transcript...">
-  <button type="submit">Search</button>
-  <button type="button" id="f-clear">Clear</button>
-  <button type="button" id="f-export-pdf">Export as PDF</button>
+  <select name="person" id="f-person">
+    <option value="">Anyone</option>
+    {% for a in assigned_names %}
+      <option value="{{ a.assigned_name }}">{{ a.assigned_name }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit" class="primary">Search</button>
+  <button type="button" id="f-clear" class="quiet">Clear</button>
+  <button type="button" id="f-export-pdf" class="secondary">Export as PDF</button>
 </form>
 <div id="results" class="feed"></div>
 <div class="pager">

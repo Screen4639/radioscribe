@@ -27,11 +27,14 @@ import configedit
 import historyexport
 import livecontrol
 import logstore
+import modeldownload
 import personnel
 import pidlock
+import proclaunch
 import scanjobs
 import sdrtrunk_aliases
 import sessions
+import whisper_models
 from rsconfig import get_version, load_config
 
 DAILY_LOG_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.log$")
@@ -83,6 +86,10 @@ def inject_display_settings():
     # elevated everywhere an editor does (nav links, edit controls, etc.),
     # matching how auth.require_role already treats them on the backend.
     is_elevated = (not auth_enabled) or auth.ROLE_RANK.get(session.get("role"), -1) >= auth.ROLE_RANK["editor"]
+    # Personnel view access: editor+ always has it; otherwise only an account
+    # individually granted can_view_personnel (Preferences > Accounts) does.
+    personnel_access = is_elevated or bool(session.get("personnel_access"))
+    viewers_can_edit_radios = bool(features_cfg.get("viewers_can_edit_radios", False))
     return {
         "show_radio_id": logging_cfg.get("show_radio_id", False),
         "active_window_seconds": logging_cfg["active_window_seconds"],
@@ -96,6 +103,9 @@ def inject_display_settings():
         "map_enabled": bool(features_cfg.get("map_enabled", False)),
         "editing_enabled": bool(features_cfg.get("editing_enabled", False)) and is_elevated,
         "personnel_enabled": bool(features_cfg.get("personnel_enabled", False)),
+        "personnel_access": personnel_access,
+        "can_edit_radios": is_elevated or (viewers_can_edit_radios and personnel_access),
+        "viewers_can_edit_radios": viewers_can_edit_radios,
         "audio_output_enabled": bool(features_cfg.get("audio_output_enabled", False)),
     }
 
@@ -141,6 +151,7 @@ def login_page():
                 session.clear()  # never reuse a pre-login session id
                 session["user"] = user["username"]
                 session["role"] = user["role"]
+                session["personnel_access"] = bool(user.get("can_view_personnel", False))
                 next_path = request.args.get("next") or url_for("live")
                 resp = redirect(next_path)
                 if new_device:
@@ -247,7 +258,8 @@ def api_audio(call_id):
 def history():
     conn = get_conn()
     talkgroups = logstore.distinct_talkgroups(conn)
-    return render_template("history.html", talkgroups=talkgroups)
+    assigned_names = logstore.distinct_assigned_names(conn)
+    return render_template("history.html", talkgroups=talkgroups, assigned_names=assigned_names)
 
 
 @app.route("/api/history")
@@ -260,6 +272,7 @@ def api_history():
         date=request.args.get("date") or None,
         talkgroup_id=request.args.get("talkgroup") or None,
         keyword=request.args.get("keyword") or None,
+        person=request.args.get("person") or None,
         page=request.args.get("page", type=int, default=1),
         page_size=page_size,
     )
@@ -295,6 +308,7 @@ def api_history_export_pdf():
         date=request.args.get("date") or None,
         talkgroup_id=request.args.get("talkgroup") or None,
         keyword=request.args.get("keyword") or None,
+        person=request.args.get("person") or None,
     )
     logging_cfg = app.config["RS_CONFIG"]["logging"]
     display = logstore.compute_display(
@@ -400,6 +414,7 @@ def _autostart_registered() -> bool:
             ["powershell", "-NoProfile", "-Command",
              "(Get-ScheduledTask -TaskName 'RadioScribe Pipeline' -ErrorAction SilentlyContinue) -ne $null"],
             capture_output=True, text=True, timeout=15,
+            creationflags=proclaunch.creation_flags(False),
         )
         return result.stdout.strip().lower() == "true"
     except (OSError, subprocess.TimeoutExpired):
@@ -411,13 +426,73 @@ def _autostart_registered() -> bool:
 def preferences_page():
     accounts = auth.load_users(app.config["RS_APP_ROOT"])
     return render_template(
-        "preferences.html", cfg=app.config["RS_CONFIG"], autostart_registered=_autostart_registered(),
-        accounts=[{"username": u["username"], "role": u["role"]} for u in accounts if u.get("enabled", True)],
+        "preferences.html", cfg=app.config["RS_CONFIG"],
+        accounts=[
+            {"username": u["username"], "role": u["role"], "can_view_personnel": u.get("can_view_personnel", False)}
+            for u in accounts if u.get("enabled", True)
+        ],
         pending_accounts=[{"username": u["username"], "role": u["role"]} for u in accounts if not u.get("enabled", True)],
     )
 
 
 _PATH_KEYS = ("paths.recordings_dir", "paths.logs_dir")
+
+# Sections radioscribe.py (the live watcher) reads at startup and keeps in
+# memory for its whole run -- a change here needs a live-watcher restart to
+# take effect. dashboard/features/auth/debug are dashboard-only and don't
+# need one.
+_LIVE_WATCHER_SCALAR_PREFIXES = ("paths.", "capture.", "whisper.", "logging.", "notifications.")
+
+
+def _get_dotted(data: dict, dotted_key: str):
+    node = data
+    for part in dotted_key.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    return node
+
+
+def _live_watcher_restart_needed(old_cfg: dict, body: dict) -> bool:
+    scalars = body.get("scalars") or {}
+    for key, value in scalars.items():
+        if key.startswith(_LIVE_WATCHER_SCALAR_PREFIXES) and _get_dotted(old_cfg, key) != value:
+            return True
+
+    talkgroups = body.get("talkgroups")
+    if talkgroups is not None:
+        old = {str(k): str(v) for k, v in (old_cfg.get("logging", {}).get("talkgroups") or {}).items()}
+        new = {str(k): str(v) for k, v in talkgroups.items()}
+        if old != new:
+            return True
+
+    rules = body.get("notification_rules")
+    if rules is not None and rules != (old_cfg.get("notifications", {}).get("rules") or []):
+        return True
+
+    team_talkgroups = body.get("team_talkgroups")
+    if team_talkgroups is not None:
+        old = sorted(str(i) for i in (old_cfg.get("logging", {}).get("team_talkgroups") or []))
+        new = sorted(str(i) for i in team_talkgroups)
+        if old != new:
+            return True
+
+    return False
+
+
+def _model_download_needed(old_cfg: dict, body: dict) -> bool:
+    """True when this save changes whisper.model to something that isn't
+    downloaded yet -- radioscribe.py's live/batch modes never download on
+    their own (see radioscribe.py's load_whisper_model), so a restart after
+    a change like this would otherwise just fail with a clear-but-avoidable
+    error instead of the dashboard offering "Download now" up front."""
+    scalars = body.get("scalars") or {}
+    if "whisper.model" not in scalars:
+        return False
+    new_model = scalars["whisper.model"]
+    if new_model == _get_dotted(old_cfg, "whisper.model"):
+        return False
+    return not whisper_models.is_model_cached(new_model, old_cfg["paths"]["whisper_model_dir"])
 
 
 @app.route("/api/sdrtrunk-aliases/preview")
@@ -456,6 +531,8 @@ def api_sdrtrunk_aliases_preview():
 def api_save_preferences():
     body = request.get_json(force=True, silent=True) or {}
     config_path = app.config["RS_CONFIG_PATH"]
+    restart_needed = _live_watcher_restart_needed(app.config["RS_CONFIG"], body)
+    download_needed = _model_download_needed(app.config["RS_CONFIG"], body)
 
     try:
         scalars = body.get("scalars")
@@ -492,7 +569,21 @@ def api_save_preferences():
         return jsonify(error=f"Failed to save: {exc}"), 500
 
     _reload_config()
-    return jsonify(message="Preferences saved. Restart the live watcher for pipeline-related changes to take effect.")
+    live_watcher_running = bool(pidlock.read_running_pid(_db_dir() / "live.pid"))
+    if download_needed:
+        message = "Preferences saved. The new Whisper model isn't downloaded yet -- download it before restarting."
+    elif restart_needed and live_watcher_running:
+        message = "Preferences saved. Some changes need the live watcher restarted to take effect."
+    elif restart_needed:
+        message = "Preferences saved. These changes will take effect next time the live watcher starts."
+    else:
+        message = "Preferences saved."
+    return jsonify(
+        message=message,
+        restart_recommended=restart_needed,
+        download_needed=download_needed,
+        live_watcher_running=live_watcher_running,
+    )
 
 
 @app.route("/api/accounts")
@@ -549,6 +640,16 @@ def api_accounts_approve(username):
     return jsonify(message=f"Approved '{username}'.")
 
 
+@app.route("/api/accounts/<username>/personnel-access", methods=["POST"])
+@auth.require_role("editor")
+def api_accounts_set_personnel_access(username):
+    body = request.get_json(force=True, silent=True) or {}
+    allowed = bool(body.get("allowed"))
+    if not auth.set_personnel_access(app.config["RS_APP_ROOT"], username, allowed):
+        return jsonify(error="No such account."), 404
+    return jsonify(message="Granted personnel access." if allowed else "Revoked personnel access.")
+
+
 @app.route("/api/accounts/<username>/role", methods=["POST"])
 @auth.require_role("admin")
 def api_accounts_set_role(username):
@@ -582,7 +683,19 @@ def sessions_page():
         session_list=sessions.list_sessions(config_path),
         active_id=sessions.get_active_id(config_path),
         live_watcher_running=bool(pidlock.read_running_pid(_db_dir() / "live.pid")),
+        sessions_root=sessions.get_sessions_root(config_path),
     )
+
+
+@app.route("/api/sessions/root", methods=["POST"])
+@auth.require_role("editor")
+def api_sessions_set_root():
+    body = request.get_json(force=True, silent=True) or {}
+    path = (body.get("path") or "").strip()
+    if not path or not Path(path).is_dir():
+        return jsonify(error="That folder doesn't exist."), 400
+    sessions.set_sessions_root(app.config["RS_CONFIG_PATH"], path)
+    return jsonify(message="Sessions folder updated.", path=path)
 
 
 @app.route("/api/sessions", methods=["POST"])
@@ -620,7 +733,7 @@ def api_sessions_activate(session_id):
 
 
 @app.route("/personnel")
-@auth.require_role("editor")
+@auth.require_personnel_view()
 def personnel_page():
     roster = personnel.load_roster(app.config["RS_APP_ROOT"])
     person_names = {p["id"]: p["name"] for p in roster["personnel"]}
@@ -652,10 +765,20 @@ def api_radios_add():
     body = request.get_json(force=True, silent=True) or {}
     radio_id = (body.get("radio_id") or "").strip()
     kind = body.get("kind")
+    team_number = body.get("team_number") or None
     if not radio_id or kind not in ("permanent", "semi_permanent", "temporary"):
         return jsonify(error="A radio ID and a valid kind are required."), 400
-    personnel.add_radio(app.config["RS_APP_ROOT"], radio_id, kind)
+    personnel.add_radio(app.config["RS_APP_ROOT"], radio_id, kind, team_number=team_number)
     return jsonify(message=f"Added radio '{radio_id}'.")
+
+
+@app.route("/api/radios/<radio_id>/team-number", methods=["POST"])
+@auth.require_role("editor")
+def api_radios_set_team_number(radio_id):
+    body = request.get_json(force=True, silent=True) or {}
+    if not personnel.set_team_number(app.config["RS_APP_ROOT"], radio_id, body.get("team_number")):
+        return jsonify(error="No such radio."), 404
+    return jsonify(message="Saved.")
 
 
 @app.route("/api/radios/<radio_id>", methods=["DELETE"])
@@ -667,7 +790,7 @@ def api_radios_remove(radio_id):
 
 
 @app.route("/api/radios/<radio_id>/assign", methods=["POST"])
-@auth.require_role("editor")
+@auth.require_radio_edit()
 def api_radios_assign(radio_id):
     body = request.get_json(force=True, silent=True) or {}
     person_id = body.get("person_id") or None
@@ -680,7 +803,7 @@ def api_radios_assign(radio_id):
 
 
 @app.route("/api/radios/<radio_id>/return", methods=["POST"])
-@auth.require_role("editor")
+@auth.require_radio_edit()
 def api_radios_return(radio_id):
     if not personnel.return_radio(app.config["RS_APP_ROOT"], radio_id):
         return jsonify(error="No such radio."), 404
@@ -688,7 +811,7 @@ def api_radios_return(radio_id):
 
 
 @app.route("/api/radios/<radio_id>/reassign", methods=["POST"])
-@auth.require_role("editor")
+@auth.require_radio_edit()
 def api_radios_reassign(radio_id):
     """The deliberate, confirmation-gated path (gated in the UI, not here)
     for changing who a *permanent* radio belongs to."""
@@ -719,6 +842,7 @@ def api_autostart():
         result = subprocess.run(
             ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script_path)],
             capture_output=True, text=True, timeout=30,
+            creationflags=proclaunch.creation_flags(False),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return jsonify(error=f"Failed to run {script_name}: {exc}"), 500
@@ -797,6 +921,23 @@ def api_scan_status():
 @auth.require_role("editor")
 def api_scan_cancel():
     return jsonify(cancelled=scanjobs.cancel_scan(_db_dir()))
+
+
+@app.route("/api/download-model", methods=["POST"])
+@auth.require_role("editor")
+def api_download_model_start():
+    started, message = modeldownload.start_download(
+        app.config["RS_CONFIG_PATH"], _db_dir(), _logs_dir(), show_console=_show_console(),
+    )
+    if not started:
+        return jsonify(error=message), 409
+    return jsonify(message=message)
+
+
+@app.route("/api/download-model/status")
+@auth.require_role("editor")
+def api_download_model_status():
+    return jsonify(modeldownload.get_status(_db_dir(), _logs_dir()))
 
 
 @app.route("/api/restart-live", methods=["POST"])

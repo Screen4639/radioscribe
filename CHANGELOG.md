@@ -5,6 +5,54 @@ All notable changes to this project are documented here. Versioning follows
 config/log-format changes bump MAJOR, new features bump MINOR, fixes bump
 PATCH.
 
+## [2.8.0] - 2026-07-24
+
+### Changed
+
+- Scrubbed the personal Cloudflare Tunnel hostname and Windows username
+  out of tracked launcher scripts and the changelog, since the repo is
+  now public. Neither was a credential, but there was no reason to
+  publish them.
+
+## [2.7.0] - 2026-07-20
+
+### Added
+
+- Individual viewer accounts can now be granted access to the
+  **Personnel** page from Preferences > Accounts, independent of role --
+  no need to promote someone to editor just so they can look up who has
+  which radio.
+- A **"Let granted viewers link radios to people"** toggle in
+  Preferences > Features: when on, a viewer granted Personnel access can
+  assign/return/reassign radios themselves. Adding or removing a person
+  or a radio from the roster always stays editor+ only, regardless of
+  this toggle.
+- Radios can now have an optional **team/asset number** (the sticker
+  label on the physical radio) recorded alongside their real
+  over-the-air radio ID, editable from the Personnel page.
+- A search box on the Personnel page filters the roster and radio lists
+  by name, radio ID, or team number as you type.
+- A new **Person** filter on the History page narrows results to a
+  specific person's transmissions.
+
+## [2.6.0] - 2026-07-20
+
+### Added
+
+- A **sessions folder** setting on the Sessions page: pick a parent
+  folder once via a visual folder-browser popup (the same one
+  Preferences already used), and starting a new session then only
+  needs a short leaf folder name -- no more typing or re-browsing a
+  full path each time.
+- Cloudflare Tunnel now auto-launches alongside the dashboard from
+  both launchers, for remote access at your configured tunnel hostname.
+  Guarded against starting a duplicate instance, since cloudflared has
+  no such check of its own.
+- iOS PWA polish: Apple home-screen metadata (status bar style,
+  title, touch icon) on every page including login/register, plus
+  bigger touch targets, no zoom-on-focus for text inputs, and a
+  single-column Preferences layout on phones (under 700px width).
+
 ## [2.5.0] - 2026-07-18
 
 ### Added
