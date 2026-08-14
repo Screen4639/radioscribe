@@ -710,6 +710,20 @@
     var autostartCheckbox = document.getElementById("p-autostart");
     var autostartStatusEl = document.getElementById("autostart-status");
 
+    autostartStatusEl.textContent = "Checking...";
+    fetch("/api/autostart/status")
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        autostartCheckbox.checked = !!data.registered;
+        autostartStatusEl.textContent = "";
+      })
+      .catch(function () {
+        autostartStatusEl.textContent = "Couldn't check status.";
+      })
+      .finally(function () {
+        autostartCheckbox.disabled = false;
+      });
+
     autostartCheckbox.addEventListener("change", function () {
       var enabled = autostartCheckbox.checked;
       autostartStatusEl.textContent = "Working...";

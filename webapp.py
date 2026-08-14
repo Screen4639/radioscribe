@@ -30,6 +30,7 @@ import logstore
 import modeldownload
 import personnel
 import pidlock
+import proclaunch
 import scanjobs
 import sdrtrunk_aliases
 import sessions
@@ -413,6 +414,7 @@ def _autostart_registered() -> bool:
             ["powershell", "-NoProfile", "-Command",
              "(Get-ScheduledTask -TaskName 'RadioScribe Pipeline' -ErrorAction SilentlyContinue) -ne $null"],
             capture_output=True, text=True, timeout=15,
+            creationflags=proclaunch.creation_flags(False),
         )
         return result.stdout.strip().lower() == "true"
     except (OSError, subprocess.TimeoutExpired):
@@ -424,7 +426,7 @@ def _autostart_registered() -> bool:
 def preferences_page():
     accounts = auth.load_users(app.config["RS_APP_ROOT"])
     return render_template(
-        "preferences.html", cfg=app.config["RS_CONFIG"], autostart_registered=_autostart_registered(),
+        "preferences.html", cfg=app.config["RS_CONFIG"],
         accounts=[
             {"username": u["username"], "role": u["role"], "can_view_personnel": u.get("can_view_personnel", False)}
             for u in accounts if u.get("enabled", True)
@@ -840,6 +842,7 @@ def api_autostart():
         result = subprocess.run(
             ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(script_path)],
             capture_output=True, text=True, timeout=30,
+            creationflags=proclaunch.creation_flags(False),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return jsonify(error=f"Failed to run {script_name}: {exc}"), 500
