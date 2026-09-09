@@ -21,7 +21,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
-      - run: python -m pip install --upgrade pip
+      # setuptools is upgraded too: the 3.10 runner image preinstalls an old
+      # one that pip-audit flags, while 3.12+ ships no setuptools at all.
+      - run: python -m pip install --upgrade pip setuptools
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest --cov --cov-report=term-missing
       - run: python -m compileall -q .
