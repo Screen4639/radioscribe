@@ -142,8 +142,7 @@ def _migration_4(conn: sqlite3.Connection) -> None:
     # complete_call()'s COALESCE can still fill in the real first Whisper
     # output instead of getting stuck on the empty placeholder.
     conn.execute(
-        "UPDATE calls SET original_transcript = transcript "
-        "WHERE original_transcript IS NULL AND transcript != ''"
+        "UPDATE calls SET original_transcript = transcript WHERE original_transcript IS NULL AND transcript != ''"
     )
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS transcript_revisions (
@@ -503,8 +502,13 @@ def upsert_channel_status(
 
 
 def update_call(
-    conn: sqlite3.Connection, call_id: int, transcript: str | None = None, notes: str | None = None,
-    *, editor: str = "system", reason: str = "Not specified"
+    conn: sqlite3.Connection,
+    call_id: int,
+    transcript: str | None = None,
+    notes: str | None = None,
+    *,
+    editor: str = "system",
+    reason: str = "Not specified",
 ) -> bool:
     """Edits a call's transcript and/or notes. `edited` flips to 1 only when
     the transcript itself changes (a note-only edit doesn't mean the
@@ -531,8 +535,15 @@ def update_call(
             conn.execute(
                 "INSERT INTO transcript_revisions "
                 "(call_id, revision, transcript, editor, reason, created_at, created_epoch) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (call_id, revision, transcript, editor, reason.strip() or "Not specified",
-                 datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z"), now),
+                (
+                    call_id,
+                    revision,
+                    transcript,
+                    editor,
+                    reason.strip() or "Not specified",
+                    datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z"),
+                    now,
+                ),
             )
     if not sets:
         return True
@@ -543,40 +554,64 @@ def update_call(
 
 
 def transcript_history(conn: sqlite3.Connection, call_id: int) -> dict | None:
-    call = conn.execute(
-        "SELECT id, original_transcript, transcript FROM calls WHERE id = ?", (call_id,)
-    ).fetchone()
+    call = conn.execute("SELECT id, original_transcript, transcript FROM calls WHERE id = ?", (call_id,)).fetchone()
     if call is None:
         return None
     revisions = conn.execute(
         "SELECT revision, transcript, editor, reason, created_at FROM transcript_revisions "
-        "WHERE call_id = ? ORDER BY revision", (call_id,)
+        "WHERE call_id = ? ORDER BY revision",
+        (call_id,),
     ).fetchall()
-    return {"call_id": call_id, "original_transcript": call["original_transcript"],
-            "current_transcript": call["transcript"], "revisions": [dict(row) for row in revisions]}
+    return {
+        "call_id": call_id,
+        "original_transcript": call["original_transcript"],
+        "current_transcript": call["transcript"],
+        "revisions": [dict(row) for row in revisions],
+    }
 
 
-def append_audit_event(conn: sqlite3.Connection, action: str, *, actor: str = "system",
-                       target_type: str | None = None, target_id: str | int | None = None,
-                       outcome: str = "success", session_id: str | None = None,
-                       device_id: str | None = None, remote_addr: str | None = None,
-                       details: dict | None = None) -> str:
+def append_audit_event(
+    conn: sqlite3.Connection,
+    action: str,
+    *,
+    actor: str = "system",
+    target_type: str | None = None,
+    target_id: str | int | None = None,
+    outcome: str = "success",
+    session_id: str | None = None,
+    device_id: str | None = None,
+    remote_addr: str | None = None,
+    details: dict | None = None,
+) -> str:
     """Append a structured UTC audit event. Details must never contain secrets or full transcripts."""
     now = time.time()
     event_id = str(uuid.uuid4())
     conn.execute(
         "INSERT INTO audit_events (id, occurred_at, occurred_epoch, actor, action, target_type, target_id, "
         "outcome, session_id, device_id, remote_addr, details_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (event_id, datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z"), now,
-         actor, action, target_type, None if target_id is None else str(target_id), outcome,
-         session_id, device_id, remote_addr, json.dumps(details or {}, sort_keys=True, separators=(",", ":"))),
+        (
+            event_id,
+            datetime.fromtimestamp(now, timezone.utc).isoformat().replace("+00:00", "Z"),
+            now,
+            actor,
+            action,
+            target_type,
+            None if target_id is None else str(target_id),
+            outcome,
+            session_id,
+            device_id,
+            remote_addr,
+            json.dumps(details or {}, sort_keys=True, separators=(",", ":")),
+        ),
     )
     conn.commit()
     return event_id
 
 
 def list_audit_events(conn: sqlite3.Connection, limit: int = 200) -> list[dict]:
-    rows = conn.execute("SELECT * FROM audit_events ORDER BY occurred_epoch DESC LIMIT ?", (max(1, min(limit, 1000)),)).fetchall()
+    rows = conn.execute(
+        "SELECT * FROM audit_events ORDER BY occurred_epoch DESC LIMIT ?", (max(1, min(limit, 1000)),)
+    ).fetchall()
     result = []
     for row in rows:
         event = dict(row)
@@ -734,8 +769,7 @@ def search_calls_all(
     sort: str = "oldest",
 ) -> list:
     where, params = _build_where_clause(
-        date, talkgroup_id, keyword, person, date_from, date_to, time_from, time_to,
-        channel_id, states, call_ids
+        date, talkgroup_id, keyword, person, date_from, date_to, time_from, time_to, channel_id, states, call_ids
     )
     return conn.execute(
         f"SELECT * FROM calls {where} ORDER BY id {'DESC' if sort == 'newest' else 'ASC'}",
