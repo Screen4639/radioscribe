@@ -91,7 +91,12 @@ def _ascii_title(title: str) -> str:
 
 
 def _send_ntfy(ntfy_cfg: dict, title: str, body: str) -> None:
-    url = f"{ntfy_cfg['server'].rstrip('/')}/{ntfy_cfg['topic']}"
+    server = ntfy_cfg["server"].rstrip("/")
+    # The server is operator-supplied config; keep urlopen off file:// and
+    # other local-handler schemes even if it is set to something odd.
+    if not server.startswith(("http://", "https://")):
+        raise RuntimeError(f"ntfy server must be an http(s) URL, got {server!r}")
+    url = f"{server}/{ntfy_cfg['topic']}"
     req = urllib.request.Request(
         url,
         data=body.encode("utf-8"),

@@ -30,7 +30,7 @@ jobs:
       - run: python -m mypy
       - run: python -m build
       - run: python -m pip_audit
-      - run: python -m bandit -q -r . -x tests,.venv -s B101
+      - run: python -m bandit -q -r . -c pyproject.toml
 
   secrets:
     runs-on: ubuntu-latest
