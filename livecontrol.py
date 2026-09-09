@@ -23,9 +23,11 @@ import proclaunch
 log = logging.getLogger("radioscribe.webapp.livecontrol")
 
 
-def _kill_tree(pid: int) -> None:
+def _request_tree_stop(pid: int) -> None:
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+        # First allow the Python watcher to handle SIGTERM and checkpoint its
+        # in-flight call. The forceful fallback below is only used on timeout.
+        subprocess.run(["taskkill", "/T", "/PID", str(pid)], capture_output=True)
     else:
         # POSIX: kills only the watcher itself. ProcessLauncher doesn't put
         # its child in its own process group yet, so a real tree-kill isn't
@@ -39,44 +41,64 @@ def _kill_tree(pid: int) -> None:
             pass
 
 
-def stop_live_if_running(db_dir: Path) -> None:
-    """Tree-kill the live watcher if one is running, and wait for it (and
+_DEFAULT_DRAIN_SECONDS = 15  # used only if no reliability config is available
+
+
+def stop_live_if_running(db_dir: Path, cfg: dict | None = None) -> None:
+    """Stop the live watcher if one is running, and wait for it (and
     everything it launched) to actually exit before returning. A no-op,
     not an error, if nothing was running -- used by both stop_live (which
     reports "not running" to the user as a no-op) and the shutdown
     handler (which doesn't care either way, since it's shutting down the
-    rest of the system regardless)."""
+    rest of the system regardless).
+
+    The stop-request flag (pidlock.request_stop) is what actually lets the
+    watcher's own loop drain in-flight work -- a plain taskkill can't reach a
+    headless Windows process (confirmed empirically), and _request_tree_stop
+    below is only a best-effort extra for platforms/configurations where it
+    might still help. The wait below matches the watcher's own configured
+    drain window (plus teardown margin) instead of a shorter, unrelated
+    timeout, so a correctly-draining shutdown isn't force-killed mid-drain."""
     live_pid_path = db_dir / "live.pid"
     running = pidlock.read_running_pid(live_pid_path)
     if not running:
         return
 
     log.info("Stopping live watcher: terminating PID %d (and its process tree)", running)
-    _kill_tree(running)
+    pidlock.request_stop(db_dir)
+    _request_tree_stop(running)
 
-    deadline = time.monotonic() + 15
+    drain_seconds = int((cfg or {}).get("reliability", {}).get("shutdown_drain_seconds", _DEFAULT_DRAIN_SECONDS))
+    deadline = time.monotonic() + drain_seconds + 5  # teardown margin on top of the watcher's own drain window
     while time.monotonic() < deadline and pidlock.read_running_pid(live_pid_path):
         time.sleep(0.5)
+    if pidlock.read_running_pid(live_pid_path):
+        log.warning("Graceful shutdown timed out for PID %d; forcing its process tree to stop", running)
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(running)], capture_output=True)
+        else:
+            _request_tree_stop(running)
+    pidlock.clear_stop_request(db_dir)
     pidlock.remove_pid(live_pid_path)  # belt-and-suspenders if the watcher didn't clean up on its own
 
 
-def stop_live(db_dir: Path) -> tuple[bool, str]:
+def stop_live(db_dir: Path, cfg: dict | None = None) -> tuple[bool, str]:
     """Stop the live watcher (and its capture tool) and leave it stopped --
     unlike restart_live, nothing gets relaunched afterward."""
     if not pidlock.read_running_pid(db_dir / "live.pid"):
         return False, "Live watcher is not running."
 
-    stop_live_if_running(db_dir)
+    stop_live_if_running(db_dir, cfg)
     return True, "Live watcher stopped."
 
 
 def restart_live(config_path: str, db_dir: Path, logs_dir: Path, show_console: bool = False,
-                  verify_timeout: float = 20.0) -> tuple[bool, str]:
+                  verify_timeout: float = 20.0, cfg: dict | None = None) -> tuple[bool, str]:
     batch_pid = pidlock.read_running_pid(db_dir / "batch.pid")
     if batch_pid:
         return False, f"A batch scan (PID {batch_pid}) is running -- wait for it to finish or cancel it first."
 
-    stop_live_if_running(db_dir)
+    stop_live_if_running(db_dir, cfg)
 
     # Recorded *before* spawning so _verify_live_started only looks at this
     # session's output, not a stale "Watching ..." line left over from

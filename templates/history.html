@@ -1,25 +1,43 @@
 {% extends "base.html" %}
 {% block title %}History - RadioScribe{% endblock %}
 {% block content %}
-<form id="filters" class="filters">
-  <input type="date" name="date" id="f-date">
+<div class="review-heading"><div><h1>Call history</h1><p>Search, review, annotate, and export recorded activity.</p></div><strong id="result-count">0 calls</strong></div>
+<form id="filters" class="filters" aria-label="Call history filters">
+  <label>From date<input type="date" name="date_from" id="f-date-from"></label>
+  <label>To date<input type="date" name="date_to" id="f-date-to"></label>
+  <label>From time<input type="time" name="time_from" id="f-time-from" step="1"></label>
+  <label>To time<input type="time" name="time_to" id="f-time-to" step="1"></label>
+  <label>Talkgroup
   <select name="talkgroup" id="f-talkgroup">
     <option value="">All talkgroups</option>
     {% for tg in talkgroups %}
       <option value="{{ tg.talkgroup_id }}">{{ tg.talkgroup_name }}</option>
     {% endfor %}
-  </select>
-  <input type="text" name="keyword" id="f-keyword" placeholder="Search transcript...">
+  </select></label>
+  <label class="filter-grow">Transcript<input type="search" name="keyword" id="f-keyword" placeholder="Words or phrase"></label>
+  <label>Person
   <select name="person" id="f-person">
     <option value="">Anyone</option>
     {% for a in assigned_names %}
       <option value="{{ a.assigned_name }}">{{ a.assigned_name }}</option>
     {% endfor %}
-  </select>
+  </select></label>
+  <label>Channel<select name="channel" id="f-channel"><option value="">All channels</option></select></label>
+  <label>State<select name="state" id="f-state"><option value="">Any state</option><option value="complete">Transcribed</option><option value="queued">Waiting</option><option value="transcribing">Transcribing</option><option value="failed">Failed</option><option value="quarantined">Quarantined</option><option value="off">Not transcribed</option></select></label>
+  <label>Sort<select name="sort" id="f-sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label>
   <button type="submit" class="primary">Search</button>
   <button type="button" id="f-clear" class="quiet">Clear</button>
-  <button type="button" id="f-export-pdf" class="secondary">Export as PDF</button>
 </form>
+<div class="review-actions">
+  <label>Saved search<select id="saved-searches"><option value="">Choose…</option></select></label>
+  <button type="button" id="save-search" class="secondary">Save current search</button>
+  <button type="button" id="delete-search" class="quiet">Delete saved search</button>
+  <span class="review-action-spacer"></span>
+  <label class="select-all-label"><input type="checkbox" id="select-page"> Select page</label>
+  <span id="selection-count">0 selected</span>
+  <label>Export<select id="f-export-format"><option value="pdf">PDF</option><option value="csv">CSV</option><option value="json">JSON</option></select></label>
+  <button type="button" id="f-export" class="secondary">Export results</button>
+</div>
 <div id="results" class="feed"></div>
 <div class="pager">
   <button type="button" id="p-prev" disabled>&larr; Newer</button>

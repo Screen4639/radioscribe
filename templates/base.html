@@ -25,14 +25,18 @@
 <div class="layout">
   <aside class="sidebar" id="sidebar">
     <div class="brand">RadioScribe</div>
-    <nav>
+    <nav aria-label="Primary navigation">
+      <span class="nav-section-label">Operations</span>
       <a href="/" class="{{ 'active' if request.path == '/' else '' }}">Live</a>
-      <a href="/history" class="{{ 'active' if request.path == '/history' else '' }}">History</a>
+      <span class="nav-section-label">Review</span>
+      <a href="/history" class="{{ 'active' if request.path == '/history' else '' }}">Call history</a>
       {% if is_elevated or (personnel_enabled and personnel_access) %}
       <div class="nav-group">
+        <span class="nav-section-label">Administration</span>
         {% if is_elevated %}
         <a href="/preferences" class="{{ 'active' if request.path == '/preferences' else '' }}">Preferences</a>
         <a href="/sessions" class="{{ 'active' if request.path == '/sessions' else '' }}">Sessions</a>
+        {% if current_role == 'admin' or not auth_enabled %}<a href="/system-health" class="{{ 'active' if request.path == '/system-health' else '' }}">System Health</a>{% endif %}
         {% endif %}
         {% if personnel_enabled and personnel_access %}
         <a href="/personnel" class="{{ 'active' if request.path == '/personnel' else '' }}">Personnel</a>
@@ -75,6 +79,21 @@
   </div>
 </div>
 
+<div class="modal-overlay" id="confirm-dialog-overlay" hidden>
+  <div class="modal confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
+    <div class="modal-header"><h2 id="confirm-dialog-title">Confirm action</h2></div>
+    <div class="modal-body">
+      <p id="confirm-dialog-message"></p>
+      <div class="dialog-actions">
+        <button type="button" id="confirm-dialog-cancel" class="secondary">Cancel</button>
+        <button type="button" id="confirm-dialog-accept" class="danger">Continue</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="app-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
 <div class="modal-overlay" id="version-modal-overlay" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="version-modal-title">
     <div class="modal-header">
@@ -94,6 +113,7 @@ window.RS_EDITING_ENABLED = {{ 'true' if editing_enabled else 'false' }};
 window.RS_PERSONNEL_ENABLED = {{ 'true' if personnel_enabled else 'false' }};
 window.RS_AUDIO_OUTPUT_ENABLED = {{ 'true' if audio_output_enabled else 'false' }};
 window.RS_CURRENT_ROLE = {{ current_role | tojson }};
+window.RS_CURRENT_USERNAME = {{ (current_username or 'local') | tojson }};
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/static/sw.js').catch(function () {});
 }

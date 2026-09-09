@@ -1,0 +1,26 @@
+{
+  "plugin": "sdrtrunk",
+  "api_version": 1,
+  "cases": [
+    {
+      "filename": "20260713_213027Ohio_MARCS-IP_Statewide_TO_52730_FROM_9257928.mp3",
+      "expected": {
+        "ts": "2026-07-13T21:30:27",
+        "system_name": "Ohio_MARCS-IP_Statewide",
+        "talkgroup_id": "52730",
+        "radio_id": "9257928"
+      }
+    },
+    {
+      "filename": "20260713_213027County_TO_P51723_[51730]_V2.mp3",
+      "expected": {
+        "ts": "2026-07-13T21:30:27",
+        "system_name": "County",
+        "talkgroup_id": "51730",
+        "radio_id": null
+      }
+    },
+    {"filename": "not-a-call.mp3", "expected": null},
+    {"filename": "20260713_213027County_TO_123.wav", "expected": null}
+  ]
+}

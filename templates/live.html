@@ -1,14 +1,28 @@
 {% extends "base.html" %}
 {% block title %}Live Feed - RadioScribe{% endblock %}
 {% block content %}
+<section class="health-banner" id="live-health-banner" aria-live="polite">
+  <span class="status-dot dot-transcribing" aria-hidden="true"></span>
+  <span id="live-connection-label">Connecting to live operations…</span>
+</section>
 <div class="live-toolbar">
+  <button type="button" id="pause-live" class="quiet" aria-pressed="false">Pause</button>
+  <span id="new-call-count" class="new-call-count" hidden aria-live="polite"></span>
   <button type="button" id="clear-live-view" class="quiet" title="Clears this screen only -- call history isn't affected">Clear view</button>
   <button type="button" id="sort-toggle" class="quiet"></button>
   {% if audio_output_enabled %}
   <button type="button" id="audio-toggle" class="quiet"></button>
+  {% if monitoring_groups_configured %}
+  <select id="audio-channel-filter" title="Only auto-play audio from this group/channel">
+    <option value="">Audio: all channels</option>
+  </select>
+  {% endif %}
   <audio id="live-audio-player" style="display:none"></audio>
   {% endif %}
 </div>
+{% if monitoring_groups_configured %}
+<div id="channel-status-strip" class="channel-status-strip"></div>
+{% endif %}
 <div id="feed" class="feed" data-last-id="{{ last_id }}">
   {% for call in calls %}
     {% include "_call.html" %}

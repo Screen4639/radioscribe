@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}System Health - RadioScribe{% endblock %}
+{% block content %}
+<section class="health-page">
+  <div class="page-header"><div><h1>System Health</h1><p>Readiness, recovery, and failed-call controls.</p></div></div>
+  <div id="health-summary" class="health-summary">Checking system...</div>
+  <div id="health-components" class="health-grid"></div>
+  <section class="prefs-section">
+    <h2>Maintenance</h2>
+    <div class="health-actions">
+      <button type="button" data-action="backup">Create verified backup</button>
+      <button type="button" data-action="retention" class="secondary">Run retention now</button>
+      <button type="button" data-action="notification-test" class="secondary">Send test notification</button>
+      <button type="button" data-action="diagnostics" class="secondary">Download diagnostic bundle</button>
+    </div>
+    <p id="maintenance-status" class="scan-status" role="status"></p>
+  </section>
+  <section class="prefs-section">
+    <h2>Failed and quarantined calls</h2>
+    <div id="failed-calls">Loading...</div>
+  </section>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/system-health.js"></script>{% endblock %}

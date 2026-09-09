@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import logging
 import logging.handlers
+import shutil
 import os
 import sqlite3
 import subprocess
@@ -21,20 +22,26 @@ from pathlib import Path
 from faster_whisper import WhisperModel
 from faster_whisper.utils import download_model as fw_download_model
 
+import channels
+from captureapi import encode_wire_message
+from captureclient import CaptureProtocolSession, NativeCallAssembler
+from capturesim import DeterministicCaptureSimulator
 import location
 import logstore
 import notifier
+import reliability
 import personnel
 import pidlock
 import plugins
 import proclaunch
-from plugins.base import CapturePlugin
+from plugins.base import CapturePlugin, ParsedCall
 from rsconfig import get_version, load_config
 
 log = logging.getLogger("radioscribe")
 
 POLL_INTERVAL_SECONDS = 2
 FILE_STABLE_SECONDS = 2  # a file must not change size for this long before we read it
+WORKER_POLL_INTERVAL_SECONDS = 1  # how often the transcription worker checks for new queued jobs
 
 # Populate by running `python radioscribe.py --download-model --print-hashes`
 # once against a download you trust, then pasting the printed dict entry
@@ -190,58 +197,48 @@ class ProcessLauncher:
             time.sleep(self.cfg.get("restart_delay_seconds", 5))
 
 
-def process_file(
-    path: Path,
-    model,
-    conn,
-    log_writer: LogWriter,
-    cfg: dict,
-    plugin: CapturePlugin,
-    check_stability: bool = True,
-    location_plugin: location.LocationPlugin | None = None,
-    app_root: Path | None = None,
-) -> str:
-    """Transcribe and log one call. Returns a status string ("transcribed",
-    "duplicate", "unrecognized", "empty", "hallucination", "error") -- used
-    by run_batch() to report a summary; live mode just logs as it goes."""
-    parsed = plugin.parse_filename(path.name)
-    if parsed is None:
-        log.warning("Skipping file with unrecognized name: %s", path.name)
-        return "unrecognized"
-
-    if check_stability and not wait_for_stable_file(path):
-        return "error"
-
+def _discard_audio(path: Path) -> None:
+    """Delete an audio file RadioScribe has decided not to retain (see the
+    recording/transcription retention table in the Monitoring Groups plan).
+    missing_ok=True because this can run twice for the same file (e.g. a
+    duplicate re-scan after a restart) -- already gone is not an error."""
     try:
-        transcript = transcribe(model, str(path), cfg["whisper"])
-    except Exception:
-        log.exception("Transcription failed for %s", path.name)
-        return "error"
+        path.unlink(missing_ok=True)
+    except OSError:
+        log.exception("Failed to delete discarded audio file %s", path.name)
 
-    if not transcript:
-        return "empty"
-    if is_hallucination(transcript, cfg["logging"]["hallucination_phrases"]):
-        return "hallucination"
 
-    talkgroup_id = parsed.talkgroup_id
+def _resolve_talkgroup_name(cfg: dict, talkgroup_id):
     try:
-        talkgroup_name = cfg["logging"]["talkgroups"].get(int(talkgroup_id), talkgroup_id) if talkgroup_id else "Unknown"
+        return cfg["logging"]["talkgroups"].get(int(talkgroup_id), talkgroup_id) if talkgroup_id else "Unknown"
     except (TypeError, ValueError):
-        talkgroup_name = talkgroup_id
+        return talkgroup_id
 
-    row = {
+
+def _build_row(parsed, talkgroup_name, decision: "channels.ChannelDecision", audio_filename: str,
+                transcript: str, transcription_state: str) -> dict:
+    return {
         "ts": parsed.ts.isoformat(),
         "epoch": parsed.ts.timestamp(),
         "call_date": parsed.ts.strftime("%Y-%m-%d"),
         "call_time": parsed.ts.strftime("%H:%M:%S"),
         "system_name": parsed.system_name,
-        "talkgroup_id": talkgroup_id,
+        "talkgroup_id": parsed.talkgroup_id,
         "talkgroup_name": str(talkgroup_name),
         "radio_id": parsed.radio_id,
         "transcript": transcript,
-        "audio_file": path.name,
+        "audio_file": audio_filename,
+        "channel_id": decision.channel_id,
+        "group_id": decision.group_id,
+        "priority": decision.priority,
+        "transcription_state": transcription_state,
+        # Real wall-clock queue-entry time (not the transmission's own
+        # `epoch`) -- see logstore.next_queued_call()'s docstring.
+        "queued_at": time.time() if transcription_state == "queued" else None,
     }
 
+
+def _apply_location_and_personnel(row: dict, cfg: dict, location_plugin, app_root: Path | None) -> None:
     coords = (location_plugin or location.NullLocationPlugin()).get_location(row)
     if coords:
         row["latitude"], row["longitude"] = coords
@@ -255,9 +252,74 @@ def process_file(
         # roster file is tiny, and this is what lets a radio reassignment
         # take effect on the very next call with no live-watcher restart.
         roster = personnel.load_roster(app_root)
-        assigned_name = personnel.resolve_name(row["radio_id"], talkgroup_id, team_talkgroup_ids, roster)
+        assigned_name = personnel.resolve_name(row["radio_id"], row["talkgroup_id"], team_talkgroup_ids, roster)
         if assigned_name:
             row["assigned_name"] = assigned_name
+
+
+def process_file(
+    path: Path,
+    model,
+    conn,
+    log_writer: LogWriter,
+    cfg: dict,
+    plugin: CapturePlugin,
+    channel_index: channels.ChannelIndex,
+    check_stability: bool = True,
+    location_plugin: location.LocationPlugin | None = None,
+    app_root: Path | None = None,
+) -> str:
+    """Record and/or transcribe one call synchronously, according to its
+    resolved monitoring_groups channel (see channels.py), then log it.
+    Used by run_batch() -- a one-shot backlog catch-up has no need for the
+    live watcher's queued/out-of-band transcription (see _record_file() /
+    _transcription_worker() below); it processes everything once, in order,
+    unattended, exactly like every release before this feature. Returns a
+    status string:
+
+    "transcribed" -- recorded (maybe) and transcribed
+    "recorded"    -- kept, but transcribe_enabled is off for its channel
+    "discarded"   -- no channel wants this audio; deleted, no history row
+    "duplicate", "unrecognized", "empty", "hallucination", "error" -- as before
+    """
+    parsed = plugin.parse_filename(path.name)
+    if parsed is None:
+        log.warning("Skipping file with unrecognized name: %s", path.name)
+        return "unrecognized"
+
+    if check_stability and not wait_for_stable_file(path):
+        return "error"
+
+    decision = channel_index.resolve(parsed.talkgroup_id, parsed.system_name)
+    if not decision.recording_enabled and not decision.transcribe_enabled:
+        _discard_audio(path)
+        return "discarded"
+
+    talkgroup_name = _resolve_talkgroup_name(cfg, parsed.talkgroup_id)
+
+    transcript = ""
+    transcribed = False
+    if decision.transcribe_enabled:
+        try:
+            transcript = transcribe(model, str(path), cfg["whisper"])
+        except Exception:
+            log.exception("Transcription failed for %s", path.name)
+            if not decision.recording_enabled:
+                _discard_audio(path)  # kept only long enough to attempt transcription
+            return "error"
+
+        if not transcript:
+            if not decision.recording_enabled:
+                _discard_audio(path)
+            return "empty"
+        if is_hallucination(transcript, cfg["logging"]["hallucination_phrases"]):
+            if not decision.recording_enabled:
+                _discard_audio(path)
+            return "hallucination"
+        transcribed = True
+
+    row = _build_row(parsed, talkgroup_name, decision, path.name, transcript, "complete" if transcribed else "off")
+    _apply_location_and_personnel(row, cfg, location_plugin, app_root)
 
     try:
         row_id = logstore.insert_call(conn, row)
@@ -265,21 +327,275 @@ def process_file(
         log.exception("Database write failed for %s -- call will be retried if the file reappears", path.name)
         return "error"
     if row_id is None:
+        if not decision.recording_enabled:
+            _discard_audio(path)
         return "duplicate"  # already processed (e.g. reprocessed after a restart)
 
+    if decision.channel_id:
+        logstore.upsert_channel_status(
+            conn, decision.channel_id, decision.group_id,
+            recording_state="idle",
+            transcription_state="complete" if transcribed else "off",
+            last_call_id=row_id,
+        )
+
+    if not decision.recording_enabled:
+        _discard_audio(path)  # transcript (if any) is already saved above
+
+    if transcribed:
+        log.info("[%s] %s: %s", row["call_time"], row["talkgroup_name"], transcript)
+        try:
+            log_writer.write(row)
+        except OSError:
+            log.exception("Failed to write daily text log for %s (call is still saved in the database)", path.name)
+        try:
+            notifier.maybe_notify(cfg["notifications"], row["talkgroup_name"], row["talkgroup_id"], transcript)
+        except Exception:
+            log.exception("Notification dispatch failed for %s", path.name)
+        return "transcribed"
+
+    log.info("[%s] %s: (recorded, transcription off for this channel)", row["call_time"], row["talkgroup_name"])
+    return "recorded"
+
+
+def _record_file(
+    path: Path,
+    conn,
+    cfg: dict,
+    plugin: CapturePlugin,
+    channel_index: channels.ChannelIndex,
+    location_plugin: location.LocationPlugin | None = None,
+    app_root: Path | None = None,
+    parsed_override: ParsedCall | None = None,
+    already_stable: bool = False,
+) -> str:
+    """Watcher-thread half of the live pipeline: parse the filename, resolve
+    its channel, apply the retention policy, and insert a pending calls row
+    immediately -- so the audio is queryable/playable via /api/audio right
+    away. If transcription is enabled for this channel, the row is left at
+    transcription_state='queued' for _transcription_worker() to pick up
+    later, out-of-band; this function never calls Whisper and never blocks
+    on it, which is what keeps recording independent of a busy transcription
+    backlog (see the Monitoring Groups plan, "recording independent of
+    Whisper"). Returns a status string: "queued", "recorded", "discarded",
+    "duplicate", "unrecognized", "error"."""
+    parsed = parsed_override if parsed_override is not None else plugin.parse_filename(path.name)
+    if parsed is None:
+        log.warning("Skipping file with unrecognized name: %s", path.name)
+        return "unrecognized"
+
+    if not already_stable and not wait_for_stable_file(path):
+        return "error"
+
+    decision = channel_index.resolve(parsed.talkgroup_id, parsed.system_name)
+    if not decision.recording_enabled and not decision.transcribe_enabled:
+        _discard_audio(path)
+        return "discarded"
+
+    talkgroup_name = _resolve_talkgroup_name(cfg, parsed.talkgroup_id)
+    transcription_state = "queued" if decision.transcribe_enabled else "off"
+    row = _build_row(parsed, talkgroup_name, decision, path.name, "", transcription_state)
+    _apply_location_and_personnel(row, cfg, location_plugin, app_root)
+
+    try:
+        row_id = logstore.insert_pending_call(conn, row)
+    except sqlite3.Error:
+        log.exception("Database write failed for %s -- call will be retried if the file reappears", path.name)
+        return "error"
+    if row_id is None:
+        if not decision.recording_enabled:
+            _discard_audio(path)
+        return "duplicate"
+
+    if decision.channel_id:
+        logstore.upsert_channel_status(
+            conn, decision.channel_id, decision.group_id,
+            recording_state="idle", transcription_state=transcription_state, last_call_id=row_id,
+        )
+
+    if not decision.transcribe_enabled:
+        if not decision.recording_enabled:
+            _discard_audio(path)
+        return "recorded"
+
+    return "queued"
+
+
+def run_native_simulator_once(cfg: dict, plugin: CapturePlugin, app_root: Path | None = None) -> str:
+    """Exercise protocol v2 through the real call-routing/queue boundary.
+
+    This opt-in NC-1 source creates one silent WAV fixture and exits. It never
+    opens SDR hardware, starts SDRTrunk, or claims production native support.
+    """
+    recordings_dir = Path(cfg["paths"]["recordings_dir"])
+    wait_for_recordings_dir(recordings_dir)
+    conn = logstore.connect(cfg["paths"]["db_path"])
+    channel_index = channels.ChannelIndex(cfg.get("monitoring_groups", []))
+    simulator = DeterministicCaptureSimulator()
+    simulator.start()
+    session = CaptureProtocolSession()
+    assembler = NativeCallAssembler(recordings_dir)
+    result = "nothing"
+    try:
+        for original in simulator.events():
+            event = session.accept(encode_wire_message(original))
+            if event is None:
+                continue
+            completed = assembler.consume(event)
+            if completed is None:
+                continue
+            started = completed.started
+            parsed = ParsedCall(
+                ts=started.occurred_at.astimezone().replace(tzinfo=None),
+                system_name=started.system_name or "RadioScribe Simulator",
+                talkgroup_id=started.talkgroup_id or "0",
+                radio_id=started.radio_id,
+            )
+            result = _record_file(
+                completed.audio_path,
+                conn,
+                cfg,
+                plugin,
+                channel_index,
+                app_root=app_root,
+                parsed_override=parsed,
+                already_stable=True,
+            )
+        log.info("Native simulator completed with result: %s", result)
+        return result
+    finally:
+        simulator.stop()
+
+
+def _transcribe_queued_call(
+    row,
+    model,
+    conn,
+    log_writer: LogWriter,
+    cfg: dict,
+    channel_index: channels.ChannelIndex,
+    recordings_dir: Path,
+) -> None:
+    """Worker-thread half of the live pipeline: transcribe one already-queued
+    call (picked by logstore.next_queued_call()) and finish its row. This is
+    the only function that calls Whisper in live mode -- exactly one call is
+    in flight at a time, on the one shared model, no matter how many
+    channels are feeding the queue."""
+    call_id = row["id"]
+    audio_path = recordings_dir / row["audio_file"]
+    decision = channel_index.resolve(row["talkgroup_id"], row["system_name"])
+
+    logstore.mark_transcribing(conn, call_id)
+    if row["channel_id"]:
+        logstore.upsert_channel_status(conn, row["channel_id"], row["group_id"], transcription_state="transcribing")
+
+    try:
+        transcript = transcribe(model, str(audio_path), cfg["whisper"])
+    except Exception as exc:
+        log.exception("Transcription failed for %s (call id %s)", row["audio_file"], call_id)
+        reliability_cfg = cfg.get("reliability", {})
+        max_retries = int(reliability_cfg.get("max_transcription_retries", 3))
+        retry_count = int(row["retry_count"] or 0)
+        if isinstance(exc, (FileNotFoundError, PermissionError)):
+            logstore.quarantine_call(conn, call_id, str(exc))
+        elif retry_count < max_retries:
+            delay = int(reliability_cfg.get("retry_base_seconds", 5)) * (2 ** retry_count)
+            logstore.schedule_retry(conn, call_id, str(exc), delay)
+        else:
+            logstore.mark_transcription_failed(conn, call_id, str(exc))
+        _refresh_channel_backlog_status(conn, row["channel_id"], row["group_id"], failed=True)
+        return
+
+    if not transcript or is_hallucination(transcript, cfg["logging"]["hallucination_phrases"]):
+        # Noise -- matches the legacy behavior of never logging these at all.
+        logstore.delete_call(conn, call_id)
+        if not decision.recording_enabled:
+            _discard_audio(audio_path)
+        _refresh_channel_backlog_status(conn, row["channel_id"], row["group_id"])
+        return
+
+    logstore.complete_call(conn, call_id, transcript)
+    if not decision.recording_enabled:
+        _discard_audio(audio_path)  # transcript is already saved above
+
     log.info("[%s] %s: %s", row["call_time"], row["talkgroup_name"], transcript)
-
+    completed_row = dict(row)
+    completed_row["transcript"] = transcript
     try:
-        log_writer.write(row)
+        log_writer.write(completed_row)
     except OSError:
-        log.exception("Failed to write daily text log for %s (call is still saved in the database)", path.name)
-
+        log.exception("Failed to write daily text log for %s (call is still saved in the database)", row["audio_file"])
     try:
-        notifier.maybe_notify(cfg["notifications"], row["talkgroup_name"], talkgroup_id, transcript)
+        notifier.maybe_notify(cfg["notifications"], row["talkgroup_name"], row["talkgroup_id"], transcript)
     except Exception:
-        log.exception("Notification dispatch failed for %s", path.name)
+        log.exception("Notification dispatch failed for %s", row["audio_file"])
 
-    return "transcribed"
+    if row["channel_id"]:
+        logstore.upsert_channel_status(conn, row["channel_id"], row["group_id"], last_call_id=call_id)
+    _refresh_channel_backlog_status(conn, row["channel_id"], row["group_id"])
+
+
+def _refresh_channel_backlog_status(
+    conn, channel_id: str | None, group_id: str | None, failed: bool = False,
+) -> None:
+    """Re-derive this channel's status-strip row from the calls table itself
+    rather than trusting whatever last_call_id was optimistically set to at
+    queue time -- a queued call can still turn out to be noise (empty
+    transcript / hallucination) and get deleted by delete_call(), which would
+    otherwise leave last_call_id pointing at a row that no longer exists
+    (upsert_channel_status's COALESCE only ever fills in a missing value, it
+    can't clear a stale one back to NULL)."""
+    if not channel_id:
+        return
+    still_queued = logstore.has_queued_calls(conn, channel_id)
+    state = "queued" if still_queued else ("failed" if failed else "idle")
+    conn.execute(
+        "UPDATE channel_status SET last_call_id = ?, transcription_state = ?, updated_epoch = ? WHERE channel_id = ?",
+        (logstore.latest_call_id_for_channel(conn, channel_id),
+         state,
+         time.time(), channel_id),
+    )
+    conn.commit()
+
+
+def _transcription_worker(cfg: dict, model, stop: threading.Event, app_root: Path | None) -> None:
+    """The single Whisper consumer for live mode -- pulls the next job from
+    the shared priority queue (logstore.next_queued_call) and processes it,
+    one at a time, regardless of how many channels are feeding the queue.
+    Runs on its own SQLite connection (WAL mode supports this -- see
+    logstore.py's module docstring) so a Whisper-busy backlog here never
+    blocks the watcher thread from continuing to record new calls."""
+    conn = logstore.connect(cfg["paths"]["db_path"])
+    requeued = logstore.requeue_stuck_transcriptions(conn)
+    if requeued:
+        log.warning("Requeued %d call(s) left 'transcribing' by a previous run", requeued)
+
+    log_writer = LogWriter(cfg["paths"]["logs_dir"], cfg["logging"], conn)
+    recordings_dir = Path(cfg["paths"]["recordings_dir"])
+    channel_index = channels.ChannelIndex(cfg.get("monitoring_groups", []))
+    max_wait = cfg.get("transcription", {}).get("max_secondary_wait_seconds", 60)
+
+    while not stop.is_set():
+        try:
+            row = logstore.next_queued_call(conn, max_wait)
+        except Exception:
+            log.exception("Failed to fetch next queued call -- worker will retry")
+            time.sleep(WORKER_POLL_INTERVAL_SECONDS)
+            continue
+        if row is None:
+            time.sleep(WORKER_POLL_INTERVAL_SECONDS)
+            continue
+        try:
+            _transcribe_queued_call(row, model, conn, log_writer, cfg, channel_index, recordings_dir)
+        except Exception:
+            log.exception("Unexpected error transcribing call id %s -- continuing", row["id"])
+            try:
+                logstore.mark_transcription_failed(conn, row["id"])
+                _refresh_channel_backlog_status(
+                    conn, row["channel_id"], row["group_id"], failed=True,
+                )
+            except Exception:
+                log.exception("Failed to mark call id %s as failed after an unexpected error", row["id"])
 
 
 def wait_for_recordings_dir(recordings_dir: Path, retry_seconds: int = 10) -> None:
@@ -433,35 +749,98 @@ def _load_model_or_notify(cfg: dict) -> WhisperModel:
         raise
 
 
-def watch_recordings(cfg: dict, plugin: CapturePlugin, app_root: Path | None = None) -> None:
+def _record_new_files(current: dict, seen: set, conn, cfg: dict, plugin: CapturePlugin,
+                      channel_index: channels.ChannelIndex, app_root: Path | None = None) -> None:
+    """Process one watcher snapshot, retaining failures for the next poll."""
+    for name, path in sorted(current.items()):
+        if name in seen:
+            continue
+        try:
+            status = _record_file(path, conn, cfg, plugin, channel_index, app_root=app_root)
+            # A transient stability/DB failure must be retried on the next
+            # poll. Every terminal outcome can safely be marked seen,
+            # including duplicate, discarded, and unrecognized.
+            if status != "error":
+                seen.add(name)
+        except Exception:
+            log.exception("Unexpected error recording %s -- continuing to watch for new calls", name)
+
+
+def watch_recordings(
+    cfg: dict, plugin: CapturePlugin, app_root: Path | None = None, shutdown: threading.Event | None = None
+) -> None:
+    """Live mode: a fast watcher loop that only records (never blocks on
+    Whisper), plus a separate transcription-worker thread that drains the
+    shared priority queue those recordings feed into. See _record_file() and
+    _transcription_worker() -- this split is what makes recording/monitoring
+    independent of a busy Whisper backlog while keeping exactly one Whisper
+    model/invocation at a time (the live.pid single-instance lock in main()
+    still guarantees only one of *this whole process* ever runs)."""
     recordings_dir = Path(cfg["paths"]["recordings_dir"])
     wait_for_recordings_dir(recordings_dir)
+    db_dir = Path(cfg["paths"]["db_path"]).parent
 
     conn = logstore.connect(cfg["paths"]["db_path"])
-    log_writer = LogWriter(cfg["paths"]["logs_dir"], cfg["logging"], conn)
     model = _load_model_or_notify(cfg)
+    channel_index = channels.ChannelIndex(cfg.get("monitoring_groups", []))
+
+    stop_worker = threading.Event()
+    worker_thread = threading.Thread(
+        target=_transcription_worker, args=(cfg, model, stop_worker, app_root), daemon=True,
+    )
+    worker_thread.start()
 
     seen = logstore.known_audio_files(conn)
     log.info("Watching %s for new recordings (%s)...", recordings_dir, plugin.name)
 
-    while True:
-        try:
-            current = {p.name: p for p in recordings_dir.glob(plugin.file_glob)}
-        except OSError as exc:
-            log.error("Could not list recordings folder: %s", exc)
-            time.sleep(POLL_INTERVAL_SECONDS)
-            continue
-
-        for name, path in sorted(current.items()):
-            if name in seen:
+    shutdown = shutdown or threading.Event()
+    last_retention = 0.0
+    try:
+        while not shutdown.is_set():
+            if pidlock.stop_requested(db_dir):
+                # See pidlock.request_stop: an inter-process taskkill can't
+                # reach a headless watcher on Windows, so this flag file --
+                # not the SIGTERM handler above -- is what actually delivers
+                # a dashboard-initiated stop to this loop.
+                log.info("Stop requested via flag file", extra={"event": "shutdown.requested"})
+                shutdown.set()
                 continue
-            seen.add(name)
-            try:
-                process_file(path, model, conn, log_writer, cfg, plugin, check_stability=True, app_root=app_root)
-            except Exception:
-                log.exception("Unexpected error processing %s -- continuing to watch for new calls", name)
 
-        time.sleep(POLL_INTERVAL_SECONDS)
+            # Runs before the low-disk pause below (not after it, like the
+            # rest of this loop body) -- retention is the mechanism that can
+            # actually reclaim space, so pausing intake must never also
+            # starve it of its daily chance to run, or a low-disk condition
+            # with a configured retention policy could never self-resolve.
+            if time.time() - last_retention >= 86400:
+                try:
+                    reliability.apply_retention(cfg)
+                except Exception:
+                    log.exception("Scheduled retention failed", extra={"event": "retention.failed"})
+                last_retention = time.time()
+
+            free_mb = shutil.disk_usage(recordings_dir).free / 1024 / 1024
+            if free_mb < int(cfg.get("reliability", {}).get("low_disk_mb", 1024)):
+                log.critical(
+                    "Recording intake paused: %.1f MiB free is below the configured threshold",
+                    free_mb, extra={"event": "disk.intake_paused"},
+                )
+                shutdown.wait(POLL_INTERVAL_SECONDS)
+                continue
+            try:
+                current = {p.name: p for p in plugin.discover(recordings_dir)}
+            except OSError as exc:
+                log.error("Could not list recordings folder: %s", exc)
+                time.sleep(POLL_INTERVAL_SECONDS)
+                continue
+
+            _record_new_files(current, seen, conn, cfg, plugin, channel_index, app_root)
+            shutdown.wait(POLL_INTERVAL_SECONDS)
+    finally:
+        stop_worker.set()
+        drain_seconds = int(cfg.get("reliability", {}).get("shutdown_drain_seconds", 30))
+        worker_thread.join(timeout=drain_seconds)
+        if worker_thread.is_alive():
+            log.warning("Shutdown drain timeout reached; in-flight work remains checkpointed")
 
 
 def run_batch(cfg: dict, plugin: CapturePlugin, batch_dir: Path, check_stability: bool, app_root: Path | None = None) -> None:
@@ -475,15 +854,19 @@ def run_batch(cfg: dict, plugin: CapturePlugin, batch_dir: Path, check_stability
     conn = logstore.connect(cfg["paths"]["db_path"])
     log_writer = LogWriter(cfg["paths"]["logs_dir"], cfg["logging"], conn)
     model = _load_model_or_notify(cfg)
+    channel_index = channels.ChannelIndex(cfg.get("monitoring_groups", []))
 
     seen = logstore.known_audio_files(conn)
-    files = sorted(p for p in batch_dir.glob(plugin.file_glob) if p.name not in seen)
+    files = [p for p in plugin.discover(batch_dir) if p.name not in seen]
     log.info("Batch mode: %d file(s) to process in %s (%s)", len(files), batch_dir, plugin.name)
 
     counts: dict[str, int] = {}
     for path in files:
         try:
-            status = process_file(path, model, conn, log_writer, cfg, plugin, check_stability=check_stability, app_root=app_root)
+            status = process_file(
+                path, model, conn, log_writer, cfg, plugin, channel_index,
+                check_stability=check_stability, app_root=app_root,
+            )
         except Exception:
             log.exception("Unexpected error processing %s", path.name)
             status = "error"
@@ -508,7 +891,7 @@ def add_diagnostics_file_handler(logs_dir, filename: str = "radioscribe_app.log"
         handler = logging.handlers.RotatingFileHandler(
             path / filename, maxBytes=5 * 1024 * 1024, backupCount=3, encoding="utf-8"
         )
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        handler.setFormatter(reliability.RedactingJsonFormatter())
         logging.getLogger().addHandler(handler)
         return handler
     except OSError:
@@ -616,7 +999,7 @@ def main():
 
     try:
         plugin_cls = plugins.get_plugin(cfg["capture"]["plugin"])
-    except ValueError:
+    except (ValueError, plugins.CapturePluginError):
         log.exception("Invalid capture.plugin in config")
         sys.exit(1)
     plugin = plugin_cls(cfg["capture"])
@@ -662,15 +1045,32 @@ def main():
                   "(it would launch a second capture-tool instance too)", running)
         sys.exit(1)
 
+    if cfg["capture"].get("mode", "file") == "native_simulator":
+        pidlock.write_pid(live_pid_path)
+        try:
+            run_native_simulator_once(cfg, plugin, app_root=app_root)
+        finally:
+            pidlock.remove_pid(live_pid_path)
+        return
+
     pidlock.clear_no_restart_flag(db_dir)  # a fresh start always resumes normal restart_on_exit behavior
+    pidlock.clear_stop_request(db_dir)  # a stale flag from a previous run must never stop this one immediately
 
     show_console = cfg.get("debug", {}).get("show_console", False)
     launcher = ProcessLauncher(cfg["capture"], db_dir, show_console=show_console)
     launcher.start()
 
     pidlock.write_pid(live_pid_path)
+    shutdown = threading.Event()
+    import signal
+    def _request_shutdown(_signum, _frame):
+        log.info("Graceful shutdown requested", extra={"event": "shutdown.requested"})
+        shutdown.set()
+    signal.signal(signal.SIGINT, _request_shutdown)
+    signal.signal(signal.SIGTERM, _request_shutdown)
     try:
-        watch_recordings(cfg, plugin, app_root=app_root)
+        watch_recordings(cfg, plugin, app_root=app_root, shutdown=shutdown)
+        launcher.stop()
     except KeyboardInterrupt:
         log.info("Shutting down.")
         launcher.stop()
