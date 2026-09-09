@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import livecontrol
@@ -35,6 +36,7 @@ def test_stop_live_if_running_drains_via_cooperative_flag(tmp_path):
         "    global stopping\n"
         "    stopping = True\n"
         "signal.signal(signal.SIGTERM, _request_shutdown)\n"
+        f"Path({str(db_dir / 'child_ready')!r}).write_text('1')\n"
         "for _ in range(100):\n"
         "    if stopping or pidlock.stop_requested(db_dir):\n"
         "        sys.exit(0)\n"
@@ -45,6 +47,17 @@ def test_stop_live_if_running_drains_via_cooperative_flag(tmp_path):
     proc = subprocess.Popen([sys.executable, str(child_script)])
     try:
         pidlock.write_pid(db_dir / "live.pid", proc.pid)
+
+        # Wait for the child's SIGTERM handler to be installed. Without this
+        # the stop below can land during interpreter startup, where the
+        # default disposition kills the process outright -- a race in the
+        # test, not the behavior under test.
+        ready = db_dir / "child_ready"
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            assert proc.poll() is None, "watcher child exited before it was ready"
+            time.sleep(0.05)
+        assert ready.exists(), "watcher child never signalled readiness"
 
         livecontrol.stop_live_if_running(db_dir, cfg={"reliability": {"shutdown_drain_seconds": 5}})
 
