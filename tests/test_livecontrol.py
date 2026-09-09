@@ -1,10 +1,15 @@
+import os
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+import pytest
+
 import livecontrol
 import pidlock
+import proclaunch
 
 
 def test_stop_live_if_running_drains_via_cooperative_flag(tmp_path):
@@ -66,3 +71,66 @@ def test_stop_live_if_running_drains_via_cooperative_flag(tmp_path):
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows tree-kill uses taskkill /T, not process groups")
+def test_force_stop_reaches_the_capture_tool_on_posix(tmp_path):
+    """Regression: stopping the watcher used to leave the capture tool it
+    launched still running, so the next launch started a second one
+    competing for the same tuner. POSIX has no tree-kill, so the watcher is
+    started in its own process group and the capture tool inherits it --
+    this checks the forced stop actually reaches that grandchild."""
+    db_dir = tmp_path
+    grandchild_pid_file = tmp_path / "capture.pid"
+    watcher_script = tmp_path / "watcher.py"
+    # Ignores SIGTERM so only the forced killpg can stop it -- this asserts
+    # the group is reached, not that a cooperative drain happened. The pid
+    # is published by rename so the test can never read a partial write.
+    watcher_script.write_text(
+        "import os, signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)'])\n"
+        f"tmp = {str(grandchild_pid_file) + '.tmp'!r}\n"
+        "with open(tmp, 'w') as fh:\n"
+        "    fh.write(str(child.pid))\n"
+        f"os.replace(tmp, {str(grandchild_pid_file)!r})\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    grandchild_pid = None
+    proc = subprocess.Popen([sys.executable, str(watcher_script)], **proclaunch.process_group_kwargs())
+    try:
+        pidlock.write_pid(db_dir / "live.pid", proc.pid)
+
+        deadline = time.monotonic() + 30
+        while not grandchild_pid_file.exists() and time.monotonic() < deadline:
+            assert proc.poll() is None, "watcher exited before launching its capture tool"
+            time.sleep(0.05)
+        assert grandchild_pid_file.exists(), "watcher never launched its capture tool"
+        grandchild_pid = int(grandchild_pid_file.read_text())
+
+        assert os.getpgid(proc.pid) == proc.pid  # watcher leads its own group
+        assert os.getpgid(grandchild_pid) == proc.pid  # capture tool inherited it
+
+        # drain_seconds 0 so the ignored SIGTERM times out into the forced path quickly
+        livecontrol.stop_live_if_running(db_dir, cfg={"reliability": {"shutdown_drain_seconds": 0}})
+
+        proc.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(grandchild_pid, 0)
+            except OSError:
+                break  # gone, which is the point
+            time.sleep(0.1)
+        else:
+            raise AssertionError("capture tool survived the watcher being stopped")
+    finally:
+        for pid in (proc.pid, grandchild_pid):
+            if pid is None:
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
