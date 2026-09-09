@@ -20,6 +20,112 @@
     };
   }
 
+  // Populated once from /api/monitoring-groups (empty in legacy installs --
+  // see loadMonitoringGroups). channelLabels is channel_id -> "Group · Channel"
+  // for the source badge; monitoringGroupsData is the raw group/channel list,
+  // reused by the Live page's channel-status strip so it doesn't need its own fetch.
+  var channelLabels = {};
+  var monitoringGroupsData = [];
+
+  function announce(message) {
+    var el = document.getElementById("app-announcer");
+    if (el) el.textContent = message;
+  }
+
+  function confirmAction(options) {
+    var overlay = document.getElementById("confirm-dialog-overlay");
+    var title = document.getElementById("confirm-dialog-title");
+    var message = document.getElementById("confirm-dialog-message");
+    var cancel = document.getElementById("confirm-dialog-cancel");
+    var accept = document.getElementById("confirm-dialog-accept");
+    var previousFocus = document.activeElement;
+    title.textContent = options.title || "Confirm action";
+    message.textContent = options.message;
+    accept.textContent = options.acceptLabel || "Continue";
+    overlay.hidden = false;
+    cancel.focus();
+    function close(accepted) {
+      overlay.hidden = true;
+      cancel.onclick = null;
+      accept.onclick = null;
+      document.removeEventListener("keydown", onKey);
+      if (previousFocus) previousFocus.focus();
+      if (accepted) options.onAccept();
+    }
+    function onKey(e) {
+      if (e.key === "Escape") close(false);
+      if (e.key === "Tab") {
+        if (e.shiftKey && document.activeElement === cancel) { e.preventDefault(); accept.focus(); }
+        else if (!e.shiftKey && document.activeElement === accept) { e.preventDefault(); cancel.focus(); }
+      }
+    }
+    cancel.onclick = function () { close(false); };
+    accept.onclick = function () { close(true); };
+    document.addEventListener("keydown", onKey);
+  }
+
+  function loadMonitoringGroups(onReady) {
+    fetch("/api/monitoring-groups")
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        monitoringGroupsData = data.groups || [];
+        monitoringGroupsData.forEach(function (group) {
+          (group.channels || []).forEach(function (channel) {
+            channelLabels[channel.id] = group.name + " · " + channel.name;
+          });
+        });
+        if (onReady) onReady();
+      })
+      .catch(function () {});
+  }
+
+  // On-demand per-row playback (History and Live) -- deliberately a
+  // separate <audio> element from Live's #live-audio-player, which is busy
+  // driving the sequential auto-play queue and shouldn't be interrupted by
+  // someone clicking an individual older row.
+  var rowAudioPlayer = null;
+  var rowAudioPlayingBtn = null;
+
+  function setRowPlayButtonState(btn) {
+    if (rowAudioPlayingBtn && rowAudioPlayingBtn !== btn) {
+      rowAudioPlayingBtn.textContent = "▶";
+      rowAudioPlayingBtn.disabled = false;
+    }
+    rowAudioPlayingBtn = btn;
+    if (btn) btn.textContent = "⏸";
+  }
+
+  function getRowAudioPlayer() {
+    if (!rowAudioPlayer) {
+      rowAudioPlayer = document.createElement("audio");
+      rowAudioPlayer.style.display = "none";
+      document.body.appendChild(rowAudioPlayer);
+      rowAudioPlayer.addEventListener("ended", function () { setRowPlayButtonState(null); });
+      rowAudioPlayer.addEventListener("error", function () {
+        if (rowAudioPlayingBtn) {
+          rowAudioPlayingBtn.textContent = "Audio not retained";
+          rowAudioPlayingBtn.disabled = true;
+        }
+        rowAudioPlayingBtn = null;
+      });
+    }
+    return rowAudioPlayer;
+  }
+
+  function toggleRowAudio(btn, callId) {
+    var player = getRowAudioPlayer();
+    if (rowAudioPlayingBtn === btn && !player.paused) {
+      player.pause();
+      setRowPlayButtonState(null);
+      return;
+    }
+    btn.disabled = false;
+    btn.textContent = "▶";
+    player.src = "/api/audio/" + callId;
+    player.play().catch(function () {});
+    setRowPlayButtonState(btn);
+  }
+
   function renderCall(container, call, editable) {
     if (call.show_header) {
       var header = document.createElement("div");
@@ -31,15 +137,42 @@
     row.className = "call-row";
     row.dataset.id = call.id;
 
+    if (window.RS_MODE === "history") {
+      var select = document.createElement("input");
+      select.type = "checkbox";
+      select.className = "call-select";
+      select.value = call.id;
+      select.setAttribute("aria-label", "Select call " + call.id);
+      row.appendChild(select);
+    }
+
     var time = document.createElement("span");
     time.className = "call-time";
     time.textContent = call.display_time;
 
-    var text = document.createElement("span");
-    text.className = "call-transcript";
-    text.textContent = call.transcript;
-
     row.appendChild(time);
+
+    if (call.channel_id && channelLabels[call.channel_id]) {
+      var badge = document.createElement("span");
+      badge.className = "call-source-badge";
+      badge.textContent = channelLabels[call.channel_id];
+      row.appendChild(badge);
+    }
+
+    var text = document.createElement("span");
+    var pendingLabel = {
+      queued: "Waiting for transcription...",
+      transcribing: "Transcribing...",
+      off: "(recorded, not transcribed)",
+      failed: "Transcription failed"
+    }[call.transcription_state];
+    if (!call.transcript && pendingLabel) {
+      text.className = "call-transcript call-transcript-pending";
+      text.textContent = pendingLabel;
+    } else {
+      text.className = "call-transcript";
+      text.textContent = call.transcript;
+    }
     row.appendChild(text);
 
     if (call.edited) {
@@ -65,6 +198,16 @@
       locationLink.rel = "noopener";
       locationLink.textContent = "location";
       row.appendChild(locationLink);
+    }
+
+    if (window.RS_AUDIO_OUTPUT_ENABLED) {
+      var playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "call-play-btn";
+      playBtn.title = "Play recording";
+      playBtn.textContent = "▶";
+      playBtn.addEventListener("click", function () { toggleRowAudio(playBtn, call.id); });
+      row.appendChild(playBtn);
     }
 
     if (editable) {
@@ -186,12 +329,92 @@
   }
 
   var AUDIO_ENABLED_KEY = "radioscribe.audioOutput";
+  var AUDIO_CHANNEL_FILTER_KEY = "radioscribe.audioChannelFilter";
   var MAX_AUDIO_QUEUE = 20;
+
+  var TRANSCRIPTION_STATE_LABELS = {
+    off: "Transcription off",
+    queued: "Waiting for transcription",
+    transcribing: "Transcribing...",
+    complete: "Transcribed",
+    failed: "Transcription failed",
+    idle: "Idle"
+  };
+
+  // Per-channel indicator strip on the Live page: recording is read straight
+  // from monitoring_groups config (Record on/off is a fixed setting, not
+  // something that meaningfully pulses -- see the Monitoring Groups plan's
+  // note on recording_state fidelity); transcription_state is the one
+  // genuinely live dimension, polled from channel_status.
+  function initChannelStatusStrip() {
+    var container = document.getElementById("channel-status-strip");
+    if (!container) return;
+
+    var statusById = {};
+
+    function render() {
+      container.innerHTML = "";
+      monitoringGroupsData.forEach(function (group) {
+        (group.channels || []).forEach(function (channel) {
+          var status = statusById[channel.id];
+          var tState = status ? status.transcription_state : (channel.transcribe_enabled ? "queued" : "off");
+          var tLabel = TRANSCRIPTION_STATE_LABELS[tState] || tState;
+
+          var row = document.createElement("div");
+          row.className = "channel-status-row";
+
+          var name = document.createElement("span");
+          name.className = "channel-status-name";
+          name.textContent = group.name + " · " + channel.name;
+          row.appendChild(name);
+
+          var recording = document.createElement("span");
+          recording.className = "channel-status-item";
+          recording.innerHTML = '<span class="status-dot ' + (channel.recording_enabled ? "dot-on" : "dot-off") + '"></span>' +
+            (channel.recording_enabled ? "Recording" : "Not retained");
+          row.appendChild(recording);
+
+          var transcription = document.createElement("span");
+          transcription.className = "channel-status-item";
+          transcription.innerHTML = '<span class="status-dot dot-' + tState + '"></span>' + tLabel;
+          row.appendChild(transcription);
+
+          if (channel.priority === "primary" || channel.priority === "secondary") {
+            var badge = document.createElement("span");
+            badge.className = "priority-badge priority-" + channel.priority;
+            badge.textContent = channel.priority.toUpperCase();
+            row.appendChild(badge);
+          }
+
+          container.appendChild(row);
+        });
+      });
+    }
+
+    function pollStatus() {
+      fetch("/api/channel-status")
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          statusById = {};
+          (data.channels || []).forEach(function (c) { statusById[c.channel_id] = c; });
+          render();
+        })
+        .catch(function () {})
+        .finally(function () { setTimeout(pollStatus, 3000); });
+    }
+
+    render();
+    pollStatus();
+  }
 
   function initLive() {
     var feed = document.getElementById("feed");
     var toggleBtn = document.getElementById("sort-toggle");
     var clearViewBtn = document.getElementById("clear-live-view");
+    var pauseBtn = document.getElementById("pause-live");
+    var newCallCount = document.getElementById("new-call-count");
+    var connectionLabel = document.getElementById("live-connection-label");
+    var healthBanner = document.getElementById("live-health-banner");
     var lastId = parseInt(feed.dataset.lastId, 10) || 0;
     var activeWindowSeconds = window.RS_ACTIVE_WINDOW_SECONDS || 60;
     var headerSilenceMinutes = window.RS_HEADER_SILENCE_MINUTES || 10;
@@ -200,6 +423,57 @@
     var audioPlayer = document.getElementById("live-audio-player");
     var audioEnabled = audioToggleBtn && localStorage.getItem(AUDIO_ENABLED_KEY) === "on";
     var audioQueue = [];
+    var paused = false;
+    var pausedCalls = [];
+
+    function setConnection(ok) {
+      healthBanner.classList.toggle("connection-error", !ok);
+      connectionLabel.textContent = ok ? "Live connection active" : "Live connection interrupted — retrying";
+    }
+
+    function updatePausedState() {
+      pauseBtn.textContent = paused ? "Catch up" : "Pause";
+      pauseBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+      newCallCount.hidden = !pausedCalls.length;
+      newCallCount.textContent = pausedCalls.length + (pausedCalls.length === 1 ? " new call" : " new calls");
+    }
+
+    pauseBtn.addEventListener("click", function () {
+      paused = !paused;
+      if (!paused && pausedCalls.length) {
+        allCalls = allCalls.concat(pausedCalls);
+        pausedCalls = [];
+        renderAll();
+        announce("Caught up to the live feed.");
+      }
+      updatePausedState();
+    });
+
+    // Group/channel filter on the auto-play queue -- independent of Whisper
+    // (it only filters which already-transcribed call ids get enqueued for
+    // playback; the transcription backlog for other channels keeps moving
+    // regardless of what's selected here).
+    var audioChannelFilterSelect = document.getElementById("audio-channel-filter");
+    var audioChannelFilter = (audioChannelFilterSelect && localStorage.getItem(AUDIO_CHANNEL_FILTER_KEY)) || "";
+    if (audioChannelFilterSelect) {
+      audioChannelFilterSelect.addEventListener("change", function () {
+        audioChannelFilter = audioChannelFilterSelect.value;
+        localStorage.setItem(AUDIO_CHANNEL_FILTER_KEY, audioChannelFilter);
+      });
+    }
+
+    function populateAudioChannelFilter() {
+      if (!audioChannelFilterSelect) return;
+      monitoringGroupsData.forEach(function (group) {
+        (group.channels || []).forEach(function (channel) {
+          var opt = document.createElement("option");
+          opt.value = channel.id;
+          opt.textContent = "Audio: " + group.name + " · " + channel.name;
+          if (channel.id === audioChannelFilter) opt.selected = true;
+          audioChannelFilterSelect.appendChild(opt);
+        });
+      });
+    }
 
     function updateAudioToggleLabel() {
       audioToggleBtn.textContent = audioEnabled ? "Audio: On" : "Audio: Off";
@@ -293,26 +567,47 @@
       var stickToBottom = sortOrder === "newest-bottom" && isNearBottom();
       var stickToTop = sortOrder === "newest-top" && isNearTop();
       fetch("/api/live?since_id=" + lastId)
-        .then(function (r) { return r.json(); })
+        .then(function (r) { if (!r.ok) throw new Error("live unavailable"); return r.json(); })
         .then(function (data) {
+          setConnection(true);
           if (data.calls.length) {
-            allCalls = allCalls.concat(data.calls);
             lastId = data.last_id;
-            renderAll();
+            if (paused) {
+              pausedCalls = pausedCalls.concat(data.calls);
+              updatePausedState();
+            } else {
+              allCalls = allCalls.concat(data.calls);
+              renderAll();
+              announce(data.calls.length + (data.calls.length === 1 ? " new call." : " new calls."));
+            }
             if (stickToBottom) window.scrollTo(0, document.body.scrollHeight);
             if (stickToTop) window.scrollTo(0, 0);
             if (audioEnabled) {
-              data.calls.forEach(function (call) { enqueueAudio(call.id); });
+              data.calls.forEach(function (call) {
+                if (!audioChannelFilter || call.channel_id === audioChannelFilter) enqueueAudio(call.id);
+              });
             }
           }
         })
-        .catch(function () {})
+        .catch(function () { setConnection(false); })
         .finally(function () { setTimeout(poll, 3000); });
     }
 
     updateToggleLabel();
+    updatePausedState();
     renderAll();
+    loadMonitoringGroups(function () {
+      renderAll();  // re-render once so already-visible rows pick up their source badge
+      initChannelStatusStrip();
+      populateAudioChannelFilter();
+    });
     setTimeout(poll, 3000);
+    document.addEventListener("keydown", function (e) {
+      if (e.target.matches("input, textarea, select")) return;
+      if (e.key === " " || e.key.toLowerCase() === "p") { e.preventDefault(); pauseBtn.click(); }
+      if (e.key.toLowerCase() === "s") toggleBtn.click();
+      if (e.key.toLowerCase() === "l") window.scrollTo(0, sortOrder === "newest-top" ? 0 : document.body.scrollHeight);
+    });
   }
 
   function initHistory() {
@@ -323,17 +618,84 @@
     var status = document.getElementById("p-status");
     var clearBtn = document.getElementById("f-clear");
     var clearHistoryBtn = document.getElementById("clear-all-history");
-    var exportBtn = document.getElementById("f-export-pdf");
+    var exportBtn = document.getElementById("f-export");
+    var exportFormat = document.getElementById("f-export-format");
+    var resultCount = document.getElementById("result-count");
+    var selectPage = document.getElementById("select-page");
+    var selectionCount = document.getElementById("selection-count");
+    var savedSelect = document.getElementById("saved-searches");
+    var savedKey = "radioscribe.savedSearches." + window.RS_CURRENT_USERNAME;
     var page = 1;
     var pageSize = 50;
 
     function filterParams() {
       return {
-        date: document.getElementById("f-date").value,
+        date_from: document.getElementById("f-date-from").value,
+        date_to: document.getElementById("f-date-to").value,
+        time_from: document.getElementById("f-time-from").value,
+        time_to: document.getElementById("f-time-to").value,
         talkgroup: document.getElementById("f-talkgroup").value,
         keyword: document.getElementById("f-keyword").value,
-        person: document.getElementById("f-person").value
+        person: document.getElementById("f-person").value,
+        channel: document.getElementById("f-channel").value,
+        state: document.getElementById("f-state").value,
+        sort: document.getElementById("f-sort").value
       };
+    }
+
+    function applyFilters(values) {
+      Object.keys(values).forEach(function (name) {
+        var el = form.elements[name];
+        if (el) el.value = values[name] || "";
+      });
+    }
+
+    function syncUrl() {
+      var params = new URLSearchParams(filterParams());
+      Object.keys(filterParams()).forEach(function (key) { if (!filterParams()[key]) params.delete(key); });
+      if (page > 1) params.set("page", page);
+      history.replaceState(null, "", location.pathname + (params.toString() ? "?" + params : ""));
+    }
+
+    function selectedIds() {
+      return Array.from(results.querySelectorAll(".call-select:checked")).map(function (el) { return el.value; });
+    }
+
+    function updateSelection() {
+      var count = selectedIds().length;
+      selectionCount.textContent = count + " selected";
+      var boxes = results.querySelectorAll(".call-select");
+      selectPage.checked = boxes.length > 0 && count === boxes.length;
+      selectPage.indeterminate = count > 0 && count < boxes.length;
+    }
+
+    function getSaved() {
+      try { return JSON.parse(localStorage.getItem(savedKey)) || {}; } catch (e) { return {}; }
+    }
+
+    function renderSaved() {
+      var selected = savedSelect.value;
+      savedSelect.innerHTML = '<option value="">Choose…</option>';
+      Object.keys(getSaved()).sort().forEach(function (name) {
+        var option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        savedSelect.appendChild(option);
+      });
+      savedSelect.value = selected;
+    }
+
+    function populateChannels() {
+      var channel = document.getElementById("f-channel");
+      monitoringGroupsData.forEach(function (group) {
+        (group.channels || []).forEach(function (item) {
+          var option = document.createElement("option");
+          option.value = item.id;
+          option.textContent = group.name + " · " + item.name;
+          channel.appendChild(option);
+        });
+      });
+      applyFilters(Object.fromEntries(new URLSearchParams(location.search)));
     }
 
     function load() {
@@ -356,6 +718,9 @@
           status.textContent = "Page " + page + " of " + totalPages + " (" + data.total + " calls)";
           prevBtn.disabled = page <= 1;
           nextBtn.disabled = page >= totalPages;
+          resultCount.textContent = data.total + (data.total === 1 ? " call" : " calls");
+          updateSelection();
+          syncUrl();
         })
         .catch(function () {});
     }
@@ -377,26 +742,54 @@
       page += 1; load();
     });
     clearHistoryBtn.addEventListener("click", function () {
-      if (!confirm("This permanently deletes ALL call history (database + daily text logs). This cannot be undone. Continue?")) return;
-      fetch("/api/clear-history", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirm: true })
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (data) {
-          alert(data.message || data.error || "Done.");
-          page = 1;
-          load();
-        })
-        .catch(function () {});
+      confirmAction({
+        title: "Permanently clear call history?",
+        message: "This deletes every call from the database and all daily text logs. It cannot be recovered from this screen.",
+        acceptLabel: "Delete all history",
+        onAccept: function () {
+          fetch("/api/clear-history", {
+            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true })
+          }).then(function (r) { return r.json(); }).then(function (data) {
+            announce(data.message || data.error || "History cleared."); page = 1; load();
+          }).catch(function () { announce("History could not be cleared."); });
+        }
+      });
     });
     exportBtn.addEventListener("click", function () {
       var params = new URLSearchParams(filterParams());
-      window.location.href = "/api/history/export.pdf?" + params.toString();
+      var ids = selectedIds();
+      if (ids.length) params.set("ids", ids.join(","));
+      window.location.href = "/api/history/export." + exportFormat.value + "?" + params.toString();
     });
 
-    load();
+    results.addEventListener("change", function (e) { if (e.target.classList.contains("call-select")) updateSelection(); });
+    selectPage.addEventListener("change", function () {
+      results.querySelectorAll(".call-select").forEach(function (box) { box.checked = selectPage.checked; });
+      updateSelection();
+    });
+    document.getElementById("save-search").addEventListener("click", function () {
+      var name = prompt("Name this search:");
+      if (!name || !name.trim()) return;
+      var saved = getSaved();
+      saved[name.trim()] = filterParams();
+      localStorage.setItem(savedKey, JSON.stringify(saved));
+      renderSaved(); savedSelect.value = name.trim(); announce("Search saved.");
+    });
+    document.getElementById("delete-search").addEventListener("click", function () {
+      if (!savedSelect.value) return;
+      var saved = getSaved(); delete saved[savedSelect.value];
+      localStorage.setItem(savedKey, JSON.stringify(saved)); renderSaved(); announce("Saved search deleted.");
+    });
+    savedSelect.addEventListener("change", function () {
+      var saved = getSaved();
+      if (savedSelect.value && saved[savedSelect.value]) { applyFilters(saved[savedSelect.value]); page = 1; load(); }
+    });
+
+    var urlValues = Object.fromEntries(new URLSearchParams(location.search));
+    applyFilters(urlValues);
+    page = Math.max(parseInt(new URLSearchParams(location.search).get("page"), 10) || 1, 1);
+    renderSaved();
+    loadMonitoringGroups(function () { populateChannels(); load(); });
   }
 
   function initPreferences() {
@@ -597,6 +990,127 @@
         }
       }
       addTalkgroupRow(id, name);
+    }
+
+    // ---- Monitoring Groups (nested dynamic lists: groups -> channels) ----
+    var groupList = document.getElementById("monitoring-group-list");
+    var groupAddBtn = document.getElementById("monitoring-group-add");
+    var usedSlugs = {};
+
+    function slugify(text, fallback) {
+      var slug = (text || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+      return slug || fallback;
+    }
+
+    function uniqueSlug(text, fallback) {
+      var base = slugify(text, fallback);
+      var slug = base;
+      var n = 2;
+      while (usedSlugs[slug]) { slug = base + "_" + n; n += 1; }
+      usedSlugs[slug] = true;
+      return slug;
+    }
+
+    function enforceSinglePrimary(chosenSelect) {
+      if (chosenSelect.value !== "primary") return;
+      groupList.querySelectorAll(".channel-priority").forEach(function (sel) {
+        if (sel !== chosenSelect && sel.value === "primary") sel.value = "secondary";
+      });
+    }
+
+    function addChannelRow(channelListEl, channel) {
+      channel = channel || { id: "", name: "", talkgroup_id: "", system_name: "", recording_enabled: true, transcribe_enabled: true, priority: "secondary" };
+      var row = document.createElement("div");
+      row.className = "dynamic-row channel-row";
+      row.dataset.channelId = channel.id || "";
+      row.innerHTML =
+        '<input type="text" class="channel-name" placeholder="Channel name (e.g. Dispatch)" style="width:160px">' +
+        '<input type="text" class="channel-talkgroup" placeholder="Talkgroup ID" style="width:110px">' +
+        '<input type="text" class="channel-system" placeholder="System name (optional)" style="width:150px">' +
+        '<label style="display:flex;align-items:center;gap:0.3rem;font-size:0.85rem;">' +
+        '<input type="checkbox" class="channel-recording"> Record</label>' +
+        '<label style="display:flex;align-items:center;gap:0.3rem;font-size:0.85rem;">' +
+        '<input type="checkbox" class="channel-transcribe"> Transcribe</label>' +
+        '<select class="channel-priority">' +
+        '<option value="none">No priority</option><option value="secondary">Secondary</option><option value="primary">Primary</option>' +
+        '</select>' +
+        '<button type="button" class="row-remove">Remove</button>';
+      row.querySelector(".channel-name").value = channel.name || "";
+      row.querySelector(".channel-talkgroup").value = channel.talkgroup_id != null ? channel.talkgroup_id : "";
+      row.querySelector(".channel-system").value = channel.system_name || "";
+      row.querySelector(".channel-recording").checked = channel.recording_enabled !== false;
+      var transcribeCb = row.querySelector(".channel-transcribe");
+      var prioritySelect = row.querySelector(".channel-priority");
+      transcribeCb.checked = channel.transcribe_enabled !== false;
+      prioritySelect.value = channel.priority || "secondary";
+      prioritySelect.disabled = !transcribeCb.checked;
+
+      transcribeCb.addEventListener("change", function () {
+        prioritySelect.disabled = !transcribeCb.checked;
+        prioritySelect.value = transcribeCb.checked ? "secondary" : "none";
+      });
+      prioritySelect.addEventListener("change", function () { enforceSinglePrimary(prioritySelect); });
+      row.querySelector(".row-remove").addEventListener("click", function () { row.remove(); });
+      channelListEl.appendChild(row);
+    }
+
+    function addGroupRow(group) {
+      group = group || { id: "", name: "", channels: [] };
+      var card = document.createElement("div");
+      card.className = "dynamic-row monitoring-group-card";
+      card.dataset.groupId = group.id || "";
+      card.innerHTML =
+        '<div class="monitoring-group-header">' +
+        '<input type="text" class="group-name" placeholder="Group name (e.g. Fire)">' +
+        '<label style="display:flex;align-items:center;gap:0.3rem;font-size:0.85rem;">' +
+        '<input type="checkbox" class="group-enabled"> Enabled</label>' +
+        '<button type="button" class="row-remove">Remove group</button>' +
+        '</div>' +
+        '<div class="dynamic-list channel-list"></div>' +
+        '<button type="button" class="secondary channel-add">Add channel</button>';
+      card.querySelector(".group-name").value = group.name || "";
+      card.querySelector(".group-enabled").checked = group.enabled !== false;
+      var channelListEl = card.querySelector(".channel-list");
+      (group.channels || []).forEach(function (channel) { addChannelRow(channelListEl, channel); });
+      card.querySelector(".channel-add").addEventListener("click", function () { addChannelRow(channelListEl); });
+      card.querySelector(".row-remove").addEventListener("click", function () { card.remove(); });
+      groupList.appendChild(card);
+    }
+
+    (initialData.monitoring_groups || []).forEach(addGroupRow);
+    groupAddBtn.addEventListener("click", function () { addGroupRow(); });
+
+    function collectMonitoringGroups() {
+      usedSlugs = {};
+      var groups = [];
+      groupList.querySelectorAll(".monitoring-group-card").forEach(function (card) {
+        var name = card.querySelector(".group-name").value.trim();
+        var channelListEl = card.querySelector(".channel-list");
+        var channels = [];
+        channelListEl.querySelectorAll(".channel-row").forEach(function (row) {
+          var talkgroupRaw = row.querySelector(".channel-talkgroup").value.trim();
+          if (!talkgroupRaw) return;  // a channel needs at least a talkgroup id to mean anything
+          var channelName = row.querySelector(".channel-name").value.trim();
+          channels.push({
+            id: uniqueSlug(row.dataset.channelId || channelName || talkgroupRaw, "channel_" + talkgroupRaw),
+            name: channelName || talkgroupRaw,
+            talkgroup_id: talkgroupRaw,
+            system_name: row.querySelector(".channel-system").value.trim(),
+            recording_enabled: row.querySelector(".channel-recording").checked,
+            transcribe_enabled: row.querySelector(".channel-transcribe").checked,
+            priority: row.querySelector(".channel-priority").value
+          });
+        });
+        if (!name && !channels.length) return;  // skip a fully-empty group card
+        var enabledEl = card.querySelector(".group-enabled");
+        groups.push({
+          id: uniqueSlug(card.dataset.groupId || name, "group_" + groups.length),
+          name: name || "Group",
+          enabled: enabledEl ? enabledEl.checked : true,
+          channels: channels
+        });
+      });
+      return groups;
     }
 
     // ---- Import talkgroup names from SDRTrunk playlist ----
@@ -975,7 +1489,8 @@
         },
         talkgroups: collectTalkgroups(),
         notification_rules: collectRules(),
-        team_talkgroups: collectTeamTalkgroups()
+        team_talkgroups: collectTeamTalkgroups(),
+        monitoring_groups: collectMonitoringGroups()
       };
 
       saveStatusEl.textContent = "Saving...";

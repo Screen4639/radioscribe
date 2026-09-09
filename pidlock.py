@@ -92,3 +92,30 @@ def clear_no_restart_flag(db_dir: Path) -> None:
 
 def has_no_restart_flag(db_dir: Path) -> bool:
     return _no_restart_flag_path(db_dir).exists()
+
+
+def _stop_requested_path(db_dir: Path) -> Path:
+    return db_dir / "stop_requested.flag"
+
+
+def request_stop(db_dir: Path) -> None:
+    """Cooperative stop signal the live watcher's own loop polls for.
+
+    A plain (non-forceful) taskkill cannot deliver anything a headless
+    pythonw.exe process can act on -- confirmed empirically: Windows refuses
+    it outright ("This process can only be terminated forcefully") for a
+    process with no console/window, so it never reaches the watcher's
+    SIGTERM handler. This flag file is what actually lets a dashboard-
+    initiated stop drain in-flight work instead of always falling through to
+    the force-kill fallback."""
+    path = _stop_requested_path(db_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch()
+
+
+def clear_stop_request(db_dir: Path) -> None:
+    _stop_requested_path(db_dir).unlink(missing_ok=True)
+
+
+def stop_requested(db_dir: Path) -> bool:
+    return _stop_requested_path(db_dir).exists()

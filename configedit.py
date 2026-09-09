@@ -12,6 +12,8 @@ that specific section but avoids that fragility, and everything elsewhere
 in the file is untouched.
 """
 
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -19,14 +21,16 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
+import rsconfig
+
 _yaml = YAML(typ="rt")
 _yaml.width = 4096  # this file's inline comments make many lines >100 chars;
-                     # avoid ruamel reflowing them on dump
+# avoid ruamel reflowing them on dump
 _yaml.preserve_quotes = True
 _yaml.indent(mapping=2, sequence=4, offset=2)  # matches this project's config.yaml
-                                                 # style (list items indented under
-                                                 # their key, not flush with it --
-                                                 # ruamel's own default is flush)
+# style (list items indented under
+# their key, not flush with it --
+# ruamel's own default is flush)
 
 
 def load(config_path: str):
@@ -35,8 +39,25 @@ def load(config_path: str):
 
 
 def save(config_path: str, data) -> None:
-    with open(config_path, "w", encoding="utf-8") as f:
-        _yaml.dump(data, f)
+    """Atomic write: dump to a temp file in the same directory, flush and
+    fsync it, then os.replace() it onto config_path. os.replace() is atomic
+    on both POSIX and Windows, so a crash or power loss mid-write leaves the
+    original config.yaml untouched instead of truncated or half-written."""
+    data["config_version"] = rsconfig.CONFIG_VERSION
+    path = Path(config_path)
+    fd, tmp_path = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            _yaml.dump(data, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def _quoted(value: Any) -> Any:
@@ -72,34 +93,52 @@ def _set_path(data, dotted_key: str, value: Any) -> None:
 
 def update_scalars(config_path: str, updates: dict) -> None:
     """updates: {"paths.recordings_dir": "...", "whisper.model": "...", ...}
-    -- for single scalar values only. Use set_talkgroups/set_notification_rules
-    for the structured sections."""
+    -- for single scalar values only. Use update_preferences for the
+    structured sections. Validated against rsconfig._SCALAR_SCHEMA before the
+    file is ever opened for writing."""
+    rsconfig.validate_scalars(updates)
     data = load(config_path)
     for dotted_key, value in updates.items():
         _set_path(data, dotted_key, value)
     save(config_path, data)
 
 
-def set_talkgroups(config_path: str, mapping: dict) -> None:
-    """Replaces the whole logging.talkgroups block. mapping: {52730: "County
-    Fire Dispatch", ...} -- keys coerced to int, values quoted strings."""
+def update_preferences(
+    config_path: str,
+    *,
+    scalars: dict | None = None,
+    talkgroups: dict | None = None,
+    notification_rules: list | None = None,
+    team_talkgroups: list | None = None,
+    monitoring_groups: list | None = None,
+) -> None:
+    """Apply one Preferences request with exactly one atomic file replace.
+
+    Validation happens before the config is loaded for mutation. Building all
+    section changes in memory and calling save() once prevents a late dump or
+    replace failure from leaving only the earlier sections applied.
+    """
+    if scalars is not None:
+        rsconfig.validate_scalars(scalars)
+    if talkgroups is not None:
+        rsconfig.validate_talkgroups(talkgroups)
+    if notification_rules is not None:
+        rsconfig.validate_notification_rules(notification_rules)
+    if team_talkgroups is not None:
+        rsconfig.validate_team_talkgroups(team_talkgroups)
+    if monitoring_groups is not None:
+        rsconfig.validate_monitoring_groups(monitoring_groups)
+
     data = load(config_path)
-    data["logging"]["talkgroups"] = {int(k): _quoted(str(v)) for k, v in mapping.items()}
-    save(config_path, data)
-
-
-def set_notification_rules(config_path: str, rules: list) -> None:
-    """Replaces the whole notifications.rules block. Each rule is a plain
-    dict matching the existing schema (name/enabled/match/keywords|talkgroups)."""
-    data = load(config_path)
-    data["notifications"]["rules"] = _quoted_deep(rules)
-    save(config_path, data)
-
-
-def set_team_talkgroups(config_path: str, ids: list) -> None:
-    """Replaces the whole logging.team_talkgroups list -- which talkgroups
-    are "ours" for personnel-name resolution, separate from the talkgroups
-    dict's id->name mapping."""
-    data = load(config_path)
-    data["logging"]["team_talkgroups"] = [int(i) for i in ids]
+    if scalars is not None:
+        for dotted_key, value in scalars.items():
+            _set_path(data, dotted_key, value)
+    if talkgroups is not None:
+        data["logging"]["talkgroups"] = {int(k): _quoted(str(v)) for k, v in talkgroups.items()}
+    if notification_rules is not None:
+        data["notifications"]["rules"] = _quoted_deep(notification_rules)
+    if team_talkgroups is not None:
+        data["logging"]["team_talkgroups"] = [int(i) for i in team_talkgroups]
+    if monitoring_groups is not None:
+        data["monitoring_groups"] = _quoted_deep(monitoring_groups)
     save(config_path, data)

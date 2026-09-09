@@ -14,6 +14,7 @@ lean entirely on Flask/Werkzeug, already a dependency -- no new package.
 
 import functools
 import json
+import os
 import secrets
 import threading
 import time
@@ -69,11 +70,20 @@ def get_or_create_secret_key(app_root: Path) -> str:
     """Persists a random Flask session-signing key so restarting the
     dashboard doesn't invalidate everyone's login. Generated once, gitignored
     like config.yaml/users.json."""
+    env_key = os.environ.get("RADIOSCRIBE_SECRET_KEY")
+    if env_key:
+        if len(env_key) < 32:
+            raise ValueError("RADIOSCRIBE_SECRET_KEY must contain at least 32 characters")
+        return env_key
     path = _secret_key_path(app_root)
     if path.exists():
         return path.read_text(encoding="utf-8").strip()
     key = secrets.token_hex(32)
     path.write_text(key, encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
     return key
 
 
@@ -88,11 +98,19 @@ def load_users(app_root: Path) -> list[dict]:
     for user in users:
         user.setdefault("enabled", True)  # accounts created before this field existed are still active
         user.setdefault("can_view_personnel", False)  # per-account grant, independent of role -- see set_personnel_access
+        user.setdefault("session_version", 1)
     return users
 
 
 def save_users(app_root: Path, users: list[dict]) -> None:
-    _users_path(app_root).write_text(json.dumps(users, indent=2), encoding="utf-8")
+    path = _users_path(app_root)
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(users, indent=2), encoding="utf-8")
+    try:
+        temporary.chmod(0o600)
+    except OSError:
+        pass
+    temporary.replace(path)
 
 
 def find_user(app_root: Path, username: str) -> dict | None:
@@ -116,6 +134,7 @@ def create_user(app_root: Path, username: str, password: str, role: str, enabled
             "password_hash": generate_password_hash(password),
             "role": role,
             "enabled": enabled,
+            "session_version": 1,
         })
         save_users(app_root, users)
 
@@ -135,6 +154,7 @@ def approve_user(app_root: Path, username: str) -> bool:
         for user in users:
             if user["username"] == username:
                 user["enabled"] = True
+                user["session_version"] = int(user.get("session_version", 1)) + 1
                 save_users(app_root, users)
                 return True
         return False
@@ -158,6 +178,7 @@ def set_password(app_root: Path, username: str, new_password: str) -> bool:
         for user in users:
             if user["username"] == username:
                 user["password_hash"] = generate_password_hash(new_password)
+                user["session_version"] = int(user.get("session_version", 1)) + 1
                 save_users(app_root, users)
                 return True
         return False
@@ -176,6 +197,7 @@ def set_user_role(app_root: Path, username: str, new_role: str) -> bool:
         for user in users:
             if user["username"] == username:
                 user["role"] = new_role
+                user["session_version"] = int(user.get("session_version", 1)) + 1
                 save_users(app_root, users)
                 return True
         return False
@@ -191,6 +213,7 @@ def set_personnel_access(app_root: Path, username: str, allowed: bool) -> bool:
         for user in users:
             if user["username"] == username:
                 user["can_view_personnel"] = bool(allowed)
+                user["session_version"] = int(user.get("session_version", 1)) + 1
                 save_users(app_root, users)
                 return True
         return False

@@ -3,7 +3,20 @@
 {% endif %}
 <div class="call-row" data-id="{{ call.id }}">
   <span class="call-time">{{ call.display_time }}</span>
+  {% if call.channel_id and call.channel_id in channel_labels %}
+  <span class="call-source-badge">{{ channel_labels[call.channel_id] }}</span>
+  {% endif %}
+  {% if not call.transcript and call.transcription_state == 'queued' %}
+  <span class="call-transcript call-transcript-pending">Waiting for transcription...</span>
+  {% elif not call.transcript and call.transcription_state == 'transcribing' %}
+  <span class="call-transcript call-transcript-pending">Transcribing...</span>
+  {% elif not call.transcript and call.transcription_state == 'off' %}
+  <span class="call-transcript call-transcript-pending">(recorded, not transcribed)</span>
+  {% elif not call.transcript and call.transcription_state == 'failed' %}
+  <span class="call-transcript call-transcript-pending">Transcription failed</span>
+  {% else %}
   <span class="call-transcript">{{ call.transcript }}</span>
+  {% endif %}
   {% if call.edited %}<span class="call-edited-badge" title="Transcript edited">edited</span>{% endif %}
   {% if call.assigned_name %}
   <span class="call-radio">{{ call.assigned_name }}</span>

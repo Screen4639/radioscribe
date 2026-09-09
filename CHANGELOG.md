@@ -5,6 +5,18 @@ All notable changes to this project are documented here. Versioning follows
 config/log-format changes bump MAJOR, new features bump MINOR, fixes bump
 PATCH.
 
+## [Unreleased]
+
+### Added
+
+- Monitoring Groups with per-channel record/transcribe controls, an allow
+  list, Primary/Secondary transcription priority with starvation protection,
+  restart-safe queue state, and operator-visible channel status.
+- Phase 0 acceptance coverage for legacy and configured behavior, migration
+  backup/restore, atomic validated Preferences saves, Flask authentication,
+  role and CSRF gates, and audio path containment. See
+  [PHASE_0_ACCEPTANCE.md](PHASE_0_ACCEPTANCE.md).
+
 ## [2.8.0] - 2026-07-24
 
 ### Changed

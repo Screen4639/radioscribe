@@ -1,4 +1,9 @@
-# RadioScribe v2.3.0
+# RadioScribe v2.8.0
+
+These notes describe the released version recorded in `VERSION`. Monitoring
+Groups and its queue/status UI are current unreleased development work; their
+acceptance contract is documented in
+[PHASE_0_ACCEPTANCE.md](PHASE_0_ACCEPTANCE.md), not claimed as part of v2.8.0.
 
 **Fully offline radio scanner transcription, from RTL-SDR to searchable text, with zero manual steps after launch.**
 

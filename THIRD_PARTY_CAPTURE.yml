@@ -1,0 +1,80 @@
+schema_version: 1
+status: inventory_only
+reviewed_at: "2026-08-28"
+notice: >-
+  This inventory is not legal approval to copy, link, bundle, or distribute a
+  component. Exact versions, hashes, reused files, dependencies, and counsel
+  disposition are required before implementation or packaging.
+components:
+  - name: Nooelec NESDR SMArt v5
+    source: https://www.nooelec.com/store/nesdr-smart-sdr.html
+    reported_license: hardware
+    relationship: first_validation_device
+    version: v5
+    commit: null
+    artifact_hashes: []
+    distribution_status: owner_supplied_hardware
+    reviewer: owner
+  - name: SoapyRTLSDR
+    source: https://github.com/pothosware/SoapyRTLSDR
+    reported_license: MIT
+    relationship: candidate_driver_module_for_first_device
+    version: null
+    commit: null
+    artifact_hashes: []
+    distribution_status: research_only
+    reviewer: null
+  - name: SoapySDR
+    source: https://github.com/pothosware/SoapySDR
+    reported_license: BSL-1.0
+    relationship: candidate_hardware_abstraction
+    version: null
+    commit: null
+    artifact_hashes: []
+    distribution_status: research_only
+    reviewer: null
+  - name: liquid-dsp
+    source: https://github.com/jgaeddert/liquid-dsp
+    reported_license: MIT
+    relationship: candidate_dsp_library_without_fftw
+    version: null
+    commit: null
+    artifact_hashes: []
+    distribution_status: research_only
+    reviewer: null
+  - name: GNU Radio 4 core
+    source: https://github.com/gnuradio/gnuradio4-core
+    reported_license: MIT
+    relationship: candidate_dsp_runtime
+    version: null
+    commit: null
+    artifact_hashes: []
+    distribution_status: research_only
+    reviewer: null
+  - name: Trunk Recorder
+    source: https://github.com/TrunkRecorder/trunk-recorder
+    reported_license: GPL-3.0
+    relationship: candidate_external_decoder_engine
+    version: null
+    commit: null
+    artifact_hashes: []
+    distribution_status: research_only
+    reviewer: null
+  - name: OP25
+    source: https://github.com/boatbod/op25
+    reported_license: GPL-family-review-required
+    relationship: candidate_external_decoder_dependency
+    version: null
+    commit: null
+    artifact_hashes: []
+    distribution_status: research_only
+    reviewer: null
+  - name: DSD-FME
+    source: https://github.com/lwvmobile/dsd-fme
+    reported_license: per-file-review-required
+    relationship: candidate_external_decoder_engine
+    version: null
+    commit: null
+    artifact_hashes: []
+    distribution_status: research_only
+    reviewer: null

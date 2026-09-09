@@ -1,5 +1,7 @@
 # RadioScribe
 
+Operational data classification, audit history, transcript revisions, UTC conventions, and retention/deletion behavior are documented in [DATA_GOVERNANCE.md](DATA_GOVERNANCE.md).
+
 A self-hosted Windows/Linux application that orchestrates a P25/trunked radio
 scanner pipeline -- decoding, recording, transcribing, logging, and alerting --
 with zero manual steps after launch.
@@ -52,7 +54,7 @@ pattern) and register it in [plugins/\_\_init\_\_.py](plugins/__init__.py).
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.10–3.13
 - SDRTrunk already configured to decode your P25 system and record calls to a
   folder (see SDRTrunk's own docs for RTL-SDR + control-channel setup)
 - No GPU required. `small.en` on `faster-whisper` with `int8` quantization runs
@@ -67,6 +69,21 @@ TLS-inspecting proxy:
 ```
 pip install --trusted-host pypi.org --trusted-host files.pythonhosted.org -r requirements.txt
 ```
+
+For development and release verification, install the pinned quality toolchain
+and run the standard checks:
+
+```bash
+python -m pip install -e ".[dev]"
+python -m pytest --cov
+python -m ruff check .
+python -m ruff format --check channels.py configedit.py logstore.py rsconfig.py
+python -m mypy
+python -m build
+```
+
+See [SUPPORT.md](SUPPORT.md) for the tested platform matrix and
+[RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) before publishing a build.
 
 The first run of `radioscribe.py` downloads the Whisper model weights (a few
 hundred MB) from Hugging Face into `paths.whisper_model_dir`. If that download
@@ -103,6 +120,17 @@ you explicitly enable.
 
 Both processes read the same `config.yaml` and share the SQLite database in
 `paths.db_path`, so they can be started/stopped independently.
+
+### Monitoring Groups (unreleased development feature)
+
+The current development tree can organize explicitly allowed channels into
+Monitoring Groups. Each channel independently controls audio retention and
+transcription and may use Primary or Secondary queue priority. Once at least
+one group is configured, unlisted calls are discarded; leaving the list empty
+preserves the legacy behavior of recording and transcribing every recognized
+call. The exact decision table, dashboard states, migration backup procedure,
+and acceptance commands are frozen in
+[PHASE_0_ACCEPTANCE.md](PHASE_0_ACCEPTANCE.md).
 
 On Windows, double-clicking [RadioScribe.bat](RadioScribe.bat) does steps 3-4
 for you (each in its own console window) and opens the dashboard in your

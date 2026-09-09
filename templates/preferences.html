@@ -46,6 +46,22 @@
   <button type="button" id="talkgroup-add" class="secondary">Add talkgroup</button>
 
   <details class="prefs-disclosure">
+    <summary>Monitoring Groups</summary>
+    <div class="prefs-disclosure-body">
+      <p class="prefs-hint">
+        Organize talkgroups into groups (Fire, EMS, Police...) with independent Recording/Transcription/Priority
+        per channel. Every Transcribe-enabled channel gets transcribed -- Primary just goes first in the queue
+        when more than one channel has calls waiting; at most one channel total may be Primary.
+        <strong>Leave empty for the default behavior:</strong> every talkgroup in your recordings folder is
+        recorded and transcribed, same as before this feature existed. Once you add a group, only talkgroups
+        listed in one of your groups are kept -- anything else is discarded (not wanted, not kept).
+      </p>
+      <div class="dynamic-list" id="monitoring-group-list"></div>
+      <button type="button" id="monitoring-group-add" class="secondary">Add group</button>
+    </div>
+  </details>
+
+  <details class="prefs-disclosure">
     <summary>Import names from SDRTrunk</summary>
     <div class="prefs-disclosure-body sdrtrunk-import">
       <p class="prefs-hint">Pull talkgroup names from SDRTrunk's local playlist/alias file (the names it shows you were likely sourced from RadioReference when you set SDRTrunk up) -- for any talkgroup ID already above or already heard in your call history.</p>
@@ -183,7 +199,7 @@
       <label for="p-tg-enabled">Send to Telegram</label>
       <input type="checkbox" id="p-tg-enabled" {{ 'checked' if cfg.notifications.telegram.enabled }}>
       <label for="p-tg-token">Bot token</label>
-      <input type="text" id="p-tg-token" value="{{ cfg.notifications.telegram.bot_token }}" autocomplete="off">
+      <input type="password" id="p-tg-token" value="" placeholder="Stored — enter only to replace" autocomplete="new-password">
       <label for="p-tg-chat">Chat ID</label>
       <input type="text" id="p-tg-chat" value="{{ cfg.notifications.telegram.chat_id }}">
     </div>
@@ -207,7 +223,7 @@
       <label for="p-email-user">Username</label>
       <input type="text" id="p-email-user" value="{{ cfg.notifications.email.username }}" autocomplete="off">
       <label for="p-email-pass">Password</label>
-      <input type="password" id="p-email-pass" value="{{ cfg.notifications.email.password }}" autocomplete="new-password">
+      <input type="password" id="p-email-pass" value="" placeholder="Stored — enter only to replace" autocomplete="new-password">
       <label for="p-email-from">From address</label>
       <input type="text" id="p-email-from" value="{{ cfg.notifications.email.from }}">
       <label for="p-email-to">To address(es)</label>
@@ -353,6 +369,6 @@
 
 {% endblock %}
 {% block scripts %}
-<script id="prefs-initial-data" type="application/json">{{ {"talkgroups": cfg.logging.talkgroups, "notification_rules": cfg.notifications.rules, "team_talkgroups": cfg.logging.team_talkgroups} | tojson }}</script>
+<script id="prefs-initial-data" type="application/json">{{ {"talkgroups": cfg.logging.talkgroups, "notification_rules": cfg.notifications.rules, "team_talkgroups": cfg.logging.team_talkgroups, "monitoring_groups": cfg.monitoring_groups} | tojson }}</script>
 <script>window.RS_MODE = 'preferences';</script>
 {% endblock %}

@@ -5,6 +5,8 @@
 # Paths may be absolute or relative to this file's directory.
 # Works unchanged on Windows and Linux -- use forward slashes even on Windows.
 
+config_version: 1
+
 paths:
   recordings_dir: "C:/SDRTrunk/recordings"   # folder your capture tool writes per-call audio files into
   logs_dir: "./logs"                          # daily human-readable transcript logs
@@ -12,6 +14,7 @@ paths:
   whisper_model_dir: "./models"               # faster-whisper model cache (created on first run)
 
 capture:
+  mode: file                       # file | native_simulator; simulator is an explicit offline test source
   plugin: sdrtrunk                # which capture tool's filenames to parse -- see plugins/ (sdrtrunk, dsd-fme [not yet implemented])
   auto_launch: false              # if true, RadioScribe launches the capture tool executable below on startup
   executable: "C:/SDRTrunk/SDRTrunk.exe"
@@ -25,6 +28,12 @@ whisper:
   compute_type: "int8"
   beam_size: 5
   vad_filter: true
+
+transcription:
+  max_secondary_wait_seconds: 60  # a Secondary channel's oldest queued job jumps ahead of Primary
+                                    # once it's waited this long, so a busy Primary channel can never
+                                    # starve Secondary channels indefinitely. Only matters when
+                                    # monitoring_groups has more than one transcribe_enabled channel.
 
 logging:
   active_window_seconds: 60       # gap under which only HH:MM:SS is shown (radio "active")
@@ -45,6 +54,54 @@ logging:
   team_talkgroups: []             # subset of the talkgroup ids above that are "ours" -- personnel-name
                                     # resolution (features.personnel_enabled) only applies to calls on
                                     # these; everything else always shows the raw radio ID, unaffected
+
+monitoring_groups: []             # optional: organize talkgroups into monitored channels/groups with
+                                    # independent recording/transcription/priority. Leave empty (default)
+                                    # for legacy behavior -- every talkgroup seen in recordings_dir is
+                                    # recorded and transcribed exactly as before, nothing below applies.
+                                    #
+                                    # Once this list is non-empty, RadioScribe becomes an allow-list: a
+                                    # talkgroup that isn't listed under any channel below gets no History
+                                    # entry and its audio file is deleted (not wanted, not kept).
+                                    #
+                                    # monitoring_groups:
+                                    #   - id: fire
+                                    #     name: "Fire"
+                                    #     channels:
+                                    #       - id: fire_dispatch
+                                    #         name: "Dispatch"
+                                    #         talkgroup_id: 52730
+                                    #         # system_name: ""       # optional; only needed if this
+                                    #                                  # talkgroup_id repeats across systems
+                                    #         recording_enabled: true # keep the audio permanently
+                                    #         transcribe_enabled: true  # send it to Whisper
+                                    #         priority: primary       # primary | secondary | none --
+                                    #                                  # queue priority only, NOT exclusive
+                                    #                                  # transcription (every transcribe_enabled
+                                    #                                  # channel gets transcribed). At most
+                                    #                                  # one channel total may be primary.
+                                    #       - id: fire_command
+                                    #         name: "Command"
+                                    #         talkgroup_id: 52731
+                                    #         recording_enabled: true
+                                    #         transcribe_enabled: true
+                                    #         priority: secondary
+                                    #   - id: ems
+                                    #     name: "EMS"
+                                    #     channels:
+                                    #       - id: ems_command
+                                    #         talkgroup_id: 52830
+                                    #         recording_enabled: true
+                                    #         transcribe_enabled: true
+                                    #         priority: secondary
+                                    #   - id: police
+                                    #     name: "Police"
+                                    #     channels:
+                                    #       - id: police_main
+                                    #         talkgroup_id: 52930
+                                    #         recording_enabled: true
+                                    #         transcribe_enabled: false  # monitored/recorded, never transcribed
+                                    #         priority: none
 
 notifications:
   enabled: false                  # master switch -- off = no alerts on any channel
@@ -84,9 +141,11 @@ notifications:
 
 dashboard:
   enabled: true
-  host: "0.0.0.0"
+  host: "127.0.0.1"              # safe default: this computer only; use 0.0.0.0 only with auth on a trusted LAN
   port: 8420
   page_size: 50
+  trusted_proxy_hops: 0          # leave 0 unless a reverse proxy is the only path to this port
+  max_request_bytes: 1048576     # reject unexpectedly large request bodies (1 MiB)
 
 debug:
   show_console: false   # if true, RadioScribe/Restart/Scan actions launch with a
@@ -119,3 +178,17 @@ features:
   audio_output_enabled: false  # let the Live page serve/auto-play each call's recorded audio clip
                                 # as it comes in. Each viewer/editor/admin then has their own on/off
                                 # toggle on the Live page itself (stored per-browser).
+
+# Reliability safeguards. A value of 0 in retention means keep indefinitely.
+reliability:
+  low_disk_mb: 1024
+  max_transcription_retries: 3
+  retry_base_seconds: 5
+  shutdown_drain_seconds: 30
+
+retention:
+  audio_days: 0
+  transcript_days: 0
+  logs_days: 30
+  exports_days: 30
+  audit_days: 365

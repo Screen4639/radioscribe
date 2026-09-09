@@ -30,3 +30,15 @@ def creation_flags(show_console: bool) -> int:
     if sys.platform != "win32":
         return 0
     return subprocess.CREATE_NEW_CONSOLE if show_console else subprocess.CREATE_NO_WINDOW
+
+
+def process_group_kwargs() -> dict:
+    """POSIX: give the child its own process group/session, so the watcher
+    and the capture tool it launches can be signalled as one tree the way
+    `taskkill /T` does on Windows. Without this the watcher shares whatever
+    group launched it, and stopping it leaves the capture tool running --
+    a second one then starts on the next launch, competing for the tuner.
+    Windows walks parent PIDs instead and needs no equivalent flag."""
+    if sys.platform == "win32":
+        return {}
+    return {"start_new_session": True}
